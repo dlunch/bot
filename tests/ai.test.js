@@ -1,4 +1,4 @@
-// Unit tests for B1 (AI layer image-generation extensions).
+// Integration tests for provider requests, streaming, and image generation.
 // Uses Node's built-in test runner (node --test). No external deps.
 
 import test from "node:test";
@@ -9,6 +9,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 
 import { createAiResponse, __testing__ } from "../src/ai.js";
+import { pngImage, animatedGif } from "./fixtures/images.js";
 import { __testing__ as codexAuthTesting } from "../src/codex-auth.js";
 
 const {
@@ -249,10 +250,6 @@ for (const provider of ["codex", "anthropic"]) {
     assert.equal(fetchMock.calls[0].init.signal.aborted, true);
   });
 }
-
-// A valid 1x1 PNG is not required; any non-empty bytes survive the decode.
-const HELLO_BUFFER = Buffer.from("hello world");
-const HELLO_B64 = HELLO_BUFFER.toString("base64");
 
 const protocolPreamble = "[APP_CONTEXT_PROTOCOL_START]";
 const userTurnDelimiter = "[APP_ORIGINAL_USER_TURN_FOLLOWS]";
@@ -1078,7 +1075,7 @@ test("(A) callCodex default body matches codex-rs shape (tools:[], tool_choice, 
   }
 });
 
-test("(B) callCodex imageGeneration=true injects { type: image_generation, output_format: png }", async () => {
+test("callCodex imageGeneration=true exposes the image function tool", async () => {
   const authStub = installCodexAuth();
   let capturedBody;
   const fetchMock = installFetchMock(
@@ -1099,9 +1096,11 @@ test("(B) callCodex imageGeneration=true injects { type: image_generation, outpu
     );
     const parsed = JSON.parse(capturedBody);
     assert.ok(Array.isArray(parsed.tools), "tools must be present as array");
-    assert.deepEqual(parsed.tools, [
-      { type: "image_generation", output_format: "png" }
-    ]);
+    assert.equal(parsed.tools.length, 1);
+    assert.equal(parsed.tools[0].type, "function");
+    assert.equal(parsed.tools[0].name, "generate_image");
+    assert.ok(parsed.tools[0].parameters.properties.gif);
+    assert.deepEqual(parsed.include, ["reasoning.encrypted_content"]);
   } finally {
     fetchMock.restore();
     authStub.restore();
@@ -1128,133 +1127,14 @@ test("(C) callCodex webSearch=true && imageGeneration=true keeps both tools", as
       { imageGeneration: true }
     );
     const parsed = JSON.parse(capturedBody);
-    assert.deepEqual(parsed.tools, [
-      { type: "web_search" },
-      { type: "image_generation", output_format: "png" }
-    ]);
+    assert.equal(parsed.tools.length, 2);
+    assert.deepEqual(parsed.tools[0], { type: "web_search" });
+    assert.equal(parsed.tools[1].name, "generate_image");
   } finally {
     fetchMock.restore();
     authStub.restore();
   }
 });
-
-// ---------------------------------------------------------------------------
-// parseCodexSseStream: image event handling (D, E, F)
-// ---------------------------------------------------------------------------
-
-test("(D) parseCodexSseStream emits onImage with Buffer + metadata on completed image_generation_call", async () => {
-  const imgB64 = HELLO_B64;
-  const sse =
-    sseEvent({ type: "response.output_text.delta", delta: "alright" }) +
-    sseEvent({
-      type: "response.output_item.done",
-      item: {
-        type: "image_generation_call",
-        id: "ig_abc",
-        status: "completed",
-        result: imgB64,
-        revised_prompt: "a cute cat sitting "
-      }
-    });
-
-  const stream = streamFromString(sse + sseEvent({ type: "response.completed" }));
-  const images = [];
-  const text = await parseCodexSseStream(stream, undefined, (buf, meta) => {
-    images.push({ buf, meta });
-  });
-
-  assert.equal(text, "alright");
-  assert.equal(images.length, 1);
-  assert.ok(Buffer.isBuffer(images[0].buf), "onImage first arg must be a Buffer");
-  assert.equal(images[0].buf.toString("utf8"), "hello world");
-  assert.deepEqual(images[0].meta, { id: "ig_abc", revisedPrompt: "a cute cat sitting" });
-});
-
-test("(E) parseCodexSseStream skips image events with missing/empty result (in-progress variants)", async () => {
-  const sse =
-    sseEvent({
-      type: "response.output_item.done",
-      item: {
-        type: "image_generation_call",
-        id: "ig_in_progress",
-        status: "in_progress" // not completed
-      }
-    }) +
-    sseEvent({
-      type: "response.output_item.done",
-      item: {
-        type: "image_generation_call",
-        id: "ig_empty_result",
-        status: "completed",
-        result: "" // empty
-      }
-    }) +
-    sseEvent({
-      type: "response.output_item.done",
-      item: {
-        type: "image_generation_call",
-        id: "ig_no_result",
-        status: "completed"
-        // result missing entirely
-      }
-    }) +
-    sseEvent({ type: "response.output_text.delta", delta: "done" });
-
-  const stream = streamFromString(sse + sseEvent({ type: "response.completed" }));
-  const images = [];
-  const text = await parseCodexSseStream(stream, undefined, (buf, meta) => {
-    images.push({ buf, meta });
-  });
-
-  assert.equal(images.length, 0, "onImage must not be called for incomplete/empty events");
-  assert.equal(text, "done");
-});
-
-test("(F) parseCodexSseStream tolerates base64 that decodes to an empty buffer", async () => {
-  // Node's Buffer.from(str, "base64") silently drops invalid characters and
-  // returns an empty buffer rather than throwing. The implementation treats
-  // a zero-length decode as "decoded empty buffer (likely invalid base64)",
-  // warns via console.warn, skips onImage, and keeps parsing the rest of the
-  // stream. This test verifies that observable behavior end-to-end.
-  const sse =
-    sseEvent({
-      type: "response.output_item.done",
-      item: {
-        type: "image_generation_call",
-        id: "ig_bad",
-        status: "completed",
-        result: "!!!!" // zero valid base64 chars -> 0-length buffer
-      }
-    }) +
-    sseEvent({ type: "response.output_text.delta", delta: "text-still-arrives" });
-
-  const origWarn = console.warn;
-  const warnCalls = [];
-  console.warn = (...args) => warnCalls.push(args);
-
-  try {
-    const stream = streamFromString(sse + sseEvent({ type: "response.completed" }));
-    const images = [];
-    const text = await parseCodexSseStream(stream, undefined, (buf, meta) => {
-      images.push({ buf, meta });
-    });
-
-    assert.equal(images.length, 0, "onImage must not be called for empty buffer");
-    assert.equal(text, "text-still-arrives", "text delta after the bad image must still be parsed");
-    assert.ok(
-      warnCalls.some((c) =>
-        String(c[0] || "").includes("[ai][image] decoded empty buffer")
-      ),
-      "console.warn must be called with the empty-buffer message"
-    );
-  } finally {
-    console.warn = origWarn;
-  }
-});
-
-// ---------------------------------------------------------------------------
-// createAiResponse: retry guard semantics (G, H, I)
-// ---------------------------------------------------------------------------
 
 test("(G) createAiResponse: text-only streaming returns the text string (backward compat)", async () => {
   const authStub = installCodexAuth();
@@ -1299,222 +1179,13 @@ test("createAiResponse forwards explicit reasoning effort and omits reasoning wh
   }
 });
 
-test("(H) createAiResponse: image-only response returns '' without retrying (imageCount guards)", async () => {
-  const authStub = installCodexAuth();
-  let requestCount = 0;
-  const fetchMock = installFetchMock(
-    makeCodexFetchHandler(async (url) => {
-      if (url.includes("codex/responses")) requestCount++;
-      return (
-        sseEvent({
-          type: "response.output_item.done",
-          item: {
-            type: "image_generation_call",
-            id: "ig_1",
-            status: "completed",
-            result: HELLO_B64,
-            revised_prompt: "kittens"
-          }
-        })
-      );
-    })
-  );
-
-  try {
-    const imagesSeen = [];
-    const result = await createAiResponse(
-      [{ role: "user", content: "draw a cat" }],
-      {
-        model: "gpt-5",
-        imageGeneration: true,
-        emptyRetryCount: 2,
-        onImage: (buf, meta) => imagesSeen.push({ buf, meta })
-      }
-    );
-    assert.equal(result, "", "text-less response must return empty string");
-    assert.equal(imagesSeen.length, 1, "onImage must have fired once");
-    assert.equal(imagesSeen[0].meta.id, "ig_1");
-    assert.equal(
-      requestCount,
-      1,
-      "imageCount>0 must short-circuit the retry loop: exactly one codex request"
-    );
-  } finally {
-    fetchMock.restore();
-    authStub.restore();
-  }
-});
-
-test("(F2) parseCodexSseStream: onImage throw is isolated and stream keeps parsing", async () => {
-  // Verifies §9.1 B1 case 5: if onImage throws, the parser must continue
-  // processing subsequent SSE events (e.g. text deltas after the image)
-  // and log an error. The returned text must be the full concatenated
-  // delta stream as if the throwing callback never ran.
-  const sse =
-    sseEvent({
-      type: "response.output_item.done",
-      item: {
-        type: "image_generation_call",
-        id: "ig_throw",
-        status: "completed",
-        result: HELLO_B64
-      }
-    }) +
-    sseEvent({ type: "response.output_text.delta", delta: "after-throw" });
-
-  const origErr = console.error;
-  const errCalls = [];
-  console.error = (...args) => errCalls.push(args);
-
-  try {
-    const stream = streamFromString(sse + sseEvent({ type: "response.completed" }));
-    const text = await parseCodexSseStream(stream, undefined, () => {
-      throw new Error("boom from onImage");
-    });
-    assert.equal(text, "after-throw", "text after a throwing onImage must still parse");
-    assert.ok(
-      errCalls.some((c) =>
-        String(c[0] || "").includes("[ai][image] onImage callback threw")
-      ),
-      "console.error must log the onImage throw"
-    );
-  } finally {
-    console.error = origErr;
-  }
-});
-
-test("(G2) createAiResponse: text + image both present returns text string and fires onImage", async () => {
-  // Covers the common success path (PRD §3 scenario 1): text + image arrive
-  // together. Guarantees that the `result || ""` return keeps the text, and
-  // that the imageCount guard does not accidentally suppress it.
-  const authStub = installCodexAuth();
-  const fetchMock = installFetchMock(
-    makeCodexFetchHandler(
-      sseEvent({ type: "response.output_text.delta", delta: "here you go" }) +
-        sseEvent({
-          type: "response.output_item.done",
-          item: {
-            type: "image_generation_call",
-            id: "ig_mix",
-            status: "completed",
-            result: HELLO_B64,
-            revised_prompt: "a grey tabby cat"
-          }
-        })
-    )
-  );
-
-  try {
-    const imagesSeen = [];
-    const result = await createAiResponse(
-      [{ role: "user", content: "draw a cat and describe" }],
-      {
-        model: "gpt-5",
-        imageGeneration: true,
-        emptyRetryCount: 0,
-        onImage: (buf, meta) => imagesSeen.push({ buf, meta })
-      }
-    );
-    assert.equal(result, "here you go", "return value must be the streamed text");
-    assert.equal(imagesSeen.length, 1, "onImage must fire exactly once");
-    assert.equal(imagesSeen[0].meta.id, "ig_mix");
-    assert.equal(imagesSeen[0].meta.revisedPrompt, "a grey tabby cat");
-  } finally {
-    fetchMock.restore();
-    authStub.restore();
-  }
-});
-
-test("(H2) createAiResponse: imageCount resets between retry attempts", async () => {
-  // Covers §9.1 B1 case 13: the per-attempt reset of imageCount. Scenario:
-  // attempt 1 emits one completed image (text-less) -> guard triggers and
-  // returns "" immediately. If someone hoists the `imageCount = 0` reset
-  // out of the loop, a subsequent attempt would carry over imageCount>0
-  // even when no image arrived, yielding a false early-return. We simulate
-  // that regression by forcing two attempts: attempt 1 produces an image,
-  // attempt 2 produces nothing.
-  //
-  // But here the current correct behavior returns after attempt 1, so we
-  // instead invert the scenario: attempt 1 produces nothing (retry), attempt
-  // 2 also produces nothing (retry), attempt 3 produces an image -> returns
-  // "" with exactly 3 requests and onImage fired exactly once. A broken
-  // implementation that failed to reset imageCount between attempts would
-  // still produce the same observable result in the "nothing -> nothing ->
-  // image" direction, so we additionally assert that a prior attempt's
-  // state does NOT leak by running a 2nd test variant: attempt 1 emits an
-  // image (returns immediately), and we verify total attempts == 1.
-  const authStub = installCodexAuth();
-  let requestCount = 0;
-  const fetchMock = installFetchMock(
-    makeCodexFetchHandler(async (url) => {
-      if (url.includes("codex/responses")) requestCount++;
-      if (requestCount < 3) {
-        // Empty stream: neither text delta nor a completed image.
-        return sseEvent({
-          type: "response.output_item.done",
-          item: {
-            type: "image_generation_call",
-            id: `ig_pending_${requestCount}`,
-            status: "in_progress"
-          }
-        });
-      }
-      // On the 3rd attempt, emit exactly one completed image (no text).
-      return sseEvent({
-        type: "response.output_item.done",
-        item: {
-          type: "image_generation_call",
-          id: "ig_final",
-          status: "completed",
-          result: HELLO_B64
-        }
-      });
-    })
-  );
-
-  const origWarn = console.warn;
-  console.warn = () => {}; // silence empty-retry warn spam
-  try {
-    const imagesSeen = [];
-    const result = await createAiResponse(
-      [{ role: "user", content: "eventually draw" }],
-      {
-        model: "gpt-5",
-        imageGeneration: true,
-        emptyRetryCount: 3,
-        onImage: (buf, meta) => imagesSeen.push({ buf, meta })
-      }
-    );
-    assert.equal(result, "", "image-only response returns empty string");
-    assert.equal(imagesSeen.length, 1, "onImage must fire exactly once (only on attempt 3)");
-    assert.equal(imagesSeen[0].meta.id, "ig_final");
-    assert.equal(
-      requestCount,
-      3,
-      "first two attempts must retry (imageCount==0 each time); third returns"
-    );
-  } finally {
-    console.warn = origWarn;
-    fetchMock.restore();
-    authStub.restore();
-  }
-});
-
 test("(I) createAiResponse: empty text AND no images triggers emptyRetryCount retries", async () => {
   const authStub = installCodexAuth();
   let requestCount = 0;
   const fetchMock = installFetchMock(
     makeCodexFetchHandler(async (url) => {
       if (url.includes("codex/responses")) requestCount++;
-      // Emit a stream that has neither text delta nor image generation.
-      return sseEvent({
-        type: "response.output_item.done",
-        item: {
-          type: "image_generation_call",
-          id: `ig_${requestCount}`,
-          status: "in_progress" // never completes
-        }
-      });
+      return "";
     })
   );
 
@@ -1606,4 +1277,218 @@ test("(J) createAiResponse: anthropic + imageGeneration=true warns once, ignores
     if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = prevKey;
   }
+});
+
+function imageCall(id, args) {
+  return {
+    type: "function_call", id: `item-${id}`, call_id: id,
+    name: "generate_image", arguments: typeof args === "string" ? args : JSON.stringify(args)
+  };
+}
+
+for (const [format, buffer, gif, prefix, interrupted = false, imageGenerationModel] of [
+  ["png", pngImage, undefined, "Here you go."],
+  ["gif", animatedGif, { frame_count: 2, frame_duration_ms: 200 }, "", false, "custom-image-model"],
+  ["png", pngImage, undefined, "", true]
+]) {
+  test(`Codex ${format} generation preserves bytes, progress, reasoning, and image-only success${interrupted ? " after interrupted arguments" : ""}`, async (t) => {
+    const auth = installCodexAuth({ accessToken: jwtWithClaims({
+      "https://api.openai.com/auth": { chatgpt_account_id: "image-account" }
+    }) });
+    t.after(() => auth.restore());
+    const reasoning = { type: "reasoning", id: "reasoning-image", encrypted_content: "encrypted", summary: [] };
+    const call = imageCall("image-call", { prompt: "A bouncing ball", ...(gif ? { gif } : {}) });
+    let responseCalls = 0;
+    let imageCalls = 0;
+    const images = [];
+    const events = [];
+    const mock = installFetchMock(async (url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(init.headers.Authorization, `Bearer ${auth.accessToken}`);
+      assert.equal(init.headers["ChatGPT-Account-Id"], "image-account");
+      if (url.endsWith("/images/generations")) {
+        imageCalls++;
+        assert.equal(events.length, 1);
+        assert.equal(events[0].type, "image_generation.started");
+        assert.deepEqual(body, {
+          model: imageGenerationModel ?? "gpt-image-2.6-sunburst", prompt: "A bouncing ball", quality: "auto", size: "auto", background: "opaque",
+          ...(gif ? { output_format: "gif", ...gif } : {})
+        });
+        assert.equal(init.headers.Accept, "application/json");
+        assert.equal(typeof init.headers["x-codex-image-turn-id"], "string");
+        return Response.json({ data: [{ b64_json: buffer.toString("base64") }] });
+      }
+      assert.ok(url.endsWith("/codex/responses"));
+      responseCalls++;
+      assert.equal(body.model, "gpt-test");
+      assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+      if (interrupted && responseCalls === 1) {
+        let chunks = 0;
+        return {
+          ok: true, status: 200,
+          body: new ReadableStream({
+            pull(controller) {
+              if (chunks++ === 0) controller.enqueue(new TextEncoder().encode(sseEvent({ type: "response.output_item.added", item: call })));
+              else controller.error(new TypeError("terminated"));
+            }
+          })
+        };
+      }
+      if (responseCalls === (interrupted ? 2 : 1)) {
+        assert.equal(imageCalls, 0);
+        assert.equal(events.length, 0);
+        return fakeOkResponseWithStream(
+          sseEvent({ type: "response.output_text.delta", delta: prefix }) +
+          sseEvent({ type: "response.output_item.done", item: reasoning }) +
+          sseEvent({ type: "response.output_item.added", item: call }) +
+          sseEvent({ type: "response.output_item.done", item: call })
+        );
+      }
+      assert.equal(responseCalls, interrupted ? 3 : 2);
+      assert.deepEqual(body.input.find((item) => item.type === "reasoning"), reasoning);
+      assert.deepEqual(body.input.find((item) => item.type === "function_call"), call);
+      const output = body.input.find((item) => item.type === "function_call_output");
+      assert.equal(output.call_id, call.call_id);
+      assert.deepEqual(output.output[0], { type: "input_image", image_url: `data:image/${format};base64,${buffer.toString("base64")}` });
+      assert.equal(output.output[1].type, "input_text");
+      return fakeOkResponseWithStream("");
+    });
+    t.after(() => mock.restore());
+    const result = await createAiResponse([{ role: "user", content: "Draw a ball" }], {
+      model: "gpt-test", imageGeneration: true, emptyRetryCount: 2,
+      imageGenerationModel,
+      onImage: (buffer, meta) => images.push({ buffer, ...meta }),
+      onImageEvent: (event) => events.push(event)
+    });
+    assert.equal(result, prefix);
+    assert.equal(responseCalls, interrupted ? 3 : 2);
+    assert.equal(imageCalls, 1);
+    assert.deepEqual(images, [{ buffer, id: "image-call", revisedPrompt: "A bouncing ball", format }]);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].callId, "image-call");
+    assert.equal(events[0].firstEventInAttempt, true);
+  });
+}
+
+test("Codex edits recent attachments and then the generated still image", async (t) => {
+  const auth = installCodexAuth();
+  t.after(() => auth.restore());
+  const urls = ["old", "one", "two"].map((value) => `data:image/png;base64,${Buffer.from(value).toString("base64")}`);
+  let responses = 0;
+  const edits = [];
+  const mock = installFetchMock(async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith("/images/edits")) {
+      edits.push(body);
+      return Response.json({ data: [{ b64_json: (edits.length === 1 ? pngImage : animatedGif).toString("base64") }] });
+    }
+    assert.ok(url.endsWith("/codex/responses"));
+    responses++;
+    if (responses < 3) {
+      return fakeOkResponseWithStream(sseEvent({ type: "response.output_item.done", item: imageCall(`edit-${responses}`, {
+        prompt: "Combine the references", num_last_images_to_include: responses === 1 ? 2 : 1,
+        ...(responses === 2 ? { gif: {}, transparent_background: true } : {})
+      }) }));
+    }
+    return fakeOkResponseWithStream(sseEvent({ type: "response.output_text.delta", delta: "Edited twice." }));
+  });
+  t.after(() => mock.restore());
+  const seen = [];
+  const result = await createAiResponse([
+    { role: "user", content: [{ type: "input_image", image_url: urls[0] }] },
+    { role: "assistant", content: "Old image" },
+    { role: "user", content: [{ type: "input_text", text: "Combine these" }, ...urls.slice(1).map((image_url) => ({ type: "input_image", image_url }))] }
+  ], { model: "gpt-test", imageGeneration: true, imageGenerationModel: "custom-edit-model", onImage: (buffer, meta) => seen.push(meta.format) });
+  assert.equal(result, "Edited twice.");
+  assert.deepEqual(edits.map((edit) => edit.model), ["custom-edit-model", "custom-edit-model"]);
+  assert.deepEqual(edits[0].images, urls.slice(1).map((image_url) => ({ image_url })));
+  assert.equal(edits[0].output_format, undefined);
+  assert.deepEqual(edits[1].images, [{ image_url: `data:image/png;base64,${pngImage.toString("base64")}` }]);
+  assert.equal(edits[1].output_format, "gif");
+  assert.equal(edits[1].background, "transparent");
+  assert.equal(edits[1].frame_count, undefined);
+  assert.deepEqual(seen, ["png", "gif"]);
+});
+
+test("Codex image errors return tool results without restarting image generation", async (t) => {
+  const cases = [
+    { args: "{", error: /invalid JSON/ },
+    { args: {}, error: /prompt/ },
+    { args: { prompt: "draw", gif: { frame_count: 1 } }, error: /frame_count/ },
+    { args: { prompt: "draw", gif: { frame_duration_ms: 2001 } }, error: /frame_duration_ms/ },
+    { args: { prompt: "draw", transparent_background: "true" }, error: /transparent_background/ },
+    { args: { prompt: "draw", num_last_images_to_include: 6 }, error: /num_last_images_to_include/ },
+    { args: { prompt: "draw", num_last_images_to_include: 1 }, error: /available/ },
+    { args: { prompt: "draw", num_last_images_to_include: 1 }, context: [{ type: "input_image", image_url: `data:image/gif;base64,${animatedGif.toString("base64")}` }], error: /still image/ },
+    { args: { prompt: "draw" }, response: {}, error: /image data/ },
+    { args: { prompt: "draw" }, response: { data: [{ b64_json: "!!!!" }] }, error: /image data/ },
+    { args: { prompt: "draw", gif: {} }, status: 400, response: { detail: "GIF output is not enabled for this request." }, error: /GIF output is not enabled.*Do not retry/ },
+    { args: { prompt: "draw", gif: {} }, status: 400, response: { detail: "SENTINEL-image-error-secret" }, error: /HTTP 400/ },
+    { args: { prompt: "draw" }, status: 429, error: /HTTP 429/, emptyFinal: true },
+    { args: { prompt: "draw" }, status: 429, error: /HTTP 429/, followupFailure: true },
+    { args: { prompt: "draw" }, throwOnImage: true, error: /deliver/ }
+  ];
+  for (const scenario of cases) {
+    await t.test(scenario.error.toString(), async (t) => {
+      const auth = installCodexAuth();
+      t.after(() => auth.restore());
+      let responses = 0;
+      let imageRequests = 0;
+      const mock = installFetchMock(async (url, init) => {
+        if (url.endsWith("/images/generations")) {
+          imageRequests++;
+          return Response.json(scenario.response ?? { data: [{ b64_json: pngImage.toString("base64") }] }, { status: scenario.status || 200 });
+        }
+        assert.ok(url.endsWith("/codex/responses"));
+        responses++;
+        if (responses === 1) return fakeOkResponseWithStream(sseEvent({ type: "response.output_item.done", item: imageCall("bad-image", scenario.args) }));
+        assert.equal(responses, 2);
+        const output = JSON.parse(init.body).input.find((item) => item.type === "function_call_output").output;
+        assert.match(output, scenario.error);
+        assert.doesNotMatch(output, /SENTINEL-image-error-secret/);
+        if (scenario.followupFailure) throw new TypeError("fetch failed");
+        return fakeOkResponseWithStream(sseEvent({ type: "response.output_text.delta", delta: scenario.emptyFinal ? "" : "Could not generate the image." }));
+      });
+      t.after(() => mock.restore());
+      const result = createAiResponse([{ role: "user", content: scenario.context ?? "Draw" }], {
+        model: "gpt-test", imageGeneration: true,
+        onImage: () => { if (scenario.throwOnImage) throw new Error("delivery failed"); else assert.fail("Unexpected delivery"); }
+      });
+      if (scenario.followupFailure) await assert.rejects(result, /fetch failed/);
+      else assert.equal(await result, scenario.emptyFinal ? "" : "Could not generate the image.");
+      assert.equal(imageRequests, scenario.response || scenario.status || scenario.throwOnImage ? 1 : 0);
+    });
+  }
+});
+
+test("Codex image auth refresh reaches follow-up and progress callback failures are isolated", async (t) => {
+  const auth = installCodexAuth();
+  t.after(() => auth.restore());
+  const refreshedToken = jwtWithClaims({ sub: "refreshed" });
+  let responses = 0;
+  let images = 0;
+  let refreshes = 0;
+  const mock = installFetchMock(async (url, init) => {
+    if (url.includes("auth.openai.com")) {
+      refreshes++;
+      return Response.json({ access_token: refreshedToken, refresh_token: "new-refresh", expires_in: 3600 });
+    }
+    if (url.endsWith("/images/generations")) {
+      images++;
+      assert.equal(init.headers.Authorization, `Bearer ${images === 1 ? auth.accessToken : refreshedToken}`);
+      return images === 1 ? Response.json({}, { status: 401 }) : Response.json({ data: [{ b64_json: pngImage.toString("base64") }] });
+    }
+    responses++;
+    if (responses === 1) return fakeOkResponseWithStream(sseEvent({ type: "response.output_item.done", item: imageCall("refresh-image", { prompt: "Draw" }) }));
+    assert.equal(init.headers.Authorization, `Bearer ${refreshedToken}`);
+    return fakeOkResponseWithStream(sseEvent({ type: "response.output_text.delta", delta: "Done." }));
+  });
+  t.after(() => mock.restore());
+  assert.equal(await callCodex("gpt-test", [{ role: "user", content: "Draw" }], "sys", false, undefined, {
+    imageGeneration: true,
+    onImageEvent: () => { throw new Error("progress unavailable"); }
+  }), "Done.");
+  assert.equal(images, 2);
+  assert.equal(responses, 2);
+  assert.equal(refreshes, 1);
 });

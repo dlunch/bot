@@ -45,6 +45,10 @@ export async function loadCliConfig() {
         : undefined,
     webSearch: Boolean(cliSection.webSearch),
     imageGeneration: cliSection.imageGeneration === true,
+    imageGenerationModel:
+      typeof cliSection.imageGenerationModel === "string"
+        ? cliSection.imageGenerationModel.trim() || undefined
+        : undefined,
     name: cliSection.name || "cli"
   };
 }
@@ -69,7 +73,7 @@ function formatTimestamp(date) {
 /**
  * Save collected images to the current working directory.
  *
- * @param {Array<{ buffer: Buffer, revisedPrompt?: string, id?: string }>} images
+ * @param {Array<{ buffer: Buffer, revisedPrompt?: string, id?: string, format: "png" | "gif" }>} images
  * @param {{ nowFn?: () => Date, baseDir?: string, stdout?: NodeJS.WritableStream, stderr?: NodeJS.WritableStream }} [opts]
  * @returns {Promise<Array<{ path: string, revisedPrompt?: string }>>}
  */
@@ -96,7 +100,7 @@ export async function saveCliImages(images, opts = {}) {
     const revisedPrompt = image?.revisedPrompt;
     const id = image?.id;
     const suffix = i === 0 ? "" : `-${i + 1}`;
-    const filename = `image-${ts}${suffix}.png`;
+    const filename = `image-${ts}${suffix}.${image.format}`;
     const absPath = path.resolve(baseDir, filename);
 
     try {
@@ -164,10 +168,6 @@ export async function main({
     try {
       let started = false;
       const collected = [];
-      // B5: image generation is now config-driven via `loadCliConfig`
-      // (precedence: parsed.cli.imageGeneration → slack[0] → discord[0];
-      // IRC is skipped per M-2). onImage is only wired up when the flag is
-      // on, so that imageGeneration=false is a pure no-op.
       const imageGenerationEnabled = cliConfig.imageGeneration === true;
       const answer =
         (await createAiResponse(history, {
@@ -177,12 +177,14 @@ export async function main({
           systemPrompt: cliConfig.systemPrompt,
           webSearch: cliConfig.webSearch,
           imageGeneration: imageGenerationEnabled,
+          imageGenerationModel: cliConfig.imageGenerationModel,
           onImage: imageGenerationEnabled
             ? (buffer, meta) => {
                 collected.push({
                   buffer,
                   revisedPrompt: meta?.revisedPrompt,
-                  id: meta?.id
+                  id: meta?.id,
+                  format: meta.format
                 });
               }
             : undefined,

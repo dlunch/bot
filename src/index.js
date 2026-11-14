@@ -59,6 +59,7 @@ export async function loadServicesConfig(filePath = defaultServicesFile) {
     reasoningEffort: parseReasoningEffort(entry.reasoningEffort),
     webSearch: Boolean(entry.webSearch),
     imageGeneration: parseImageGeneration(entry),
+    imageGenerationModel: normalizeOptionalString(entry.imageGenerationModel),
     systemPrompt: normalizeOptionalString(entry.systemPrompt)
   }));
 
@@ -70,6 +71,7 @@ export async function loadServicesConfig(filePath = defaultServicesFile) {
     reasoningEffort: parseReasoningEffort(entry.reasoningEffort),
     webSearch: Boolean(entry.webSearch),
     imageGeneration: parseImageGeneration(entry),
+    imageGenerationModel: normalizeOptionalString(entry.imageGenerationModel),
     systemPrompt: normalizeOptionalString(entry.systemPrompt)
   }));
 
@@ -80,6 +82,7 @@ export async function loadServicesConfig(filePath = defaultServicesFile) {
         reasoningEffort: parseReasoningEffort(parsed.cli.reasoningEffort),
         webSearch: Boolean(parsed.cli.webSearch),
         imageGeneration: parseImageGeneration(parsed.cli),
+        imageGenerationModel: normalizeOptionalString(parsed.cli.imageGenerationModel),
         systemPrompt: normalizeOptionalString(parsed.cli.systemPrompt)
       }
     : null;

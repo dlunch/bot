@@ -3,6 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { animatedGif } from "./fixtures/images.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -64,7 +65,7 @@ test("(A) single image → saved as image-<ts>.png with correct bytes", async ()
     const buf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03]);
 
     const saved = await saveCliImages(
-      [{ buffer: buf }],
+      [{ format: "png", buffer: buf }],
       { nowFn: frozenNow, baseDir: dir, stdout, stderr }
     );
 
@@ -97,9 +98,9 @@ test("(B) three images in same turn → -2 and -3 suffixes", async () => {
     const stdout = makeWritable();
     const stderr = makeWritable();
     const imgs = [
-      { buffer: Buffer.from("aaaa") },
-      { buffer: Buffer.from("bbbb") },
-      { buffer: Buffer.from("cccc") }
+      { format: "png", buffer: Buffer.from("aaaa") },
+      { format: "gif", buffer: animatedGif },
+      { format: "png", buffer: Buffer.from("cccc") }
     ];
 
     const saved = await saveCliImages(imgs, {
@@ -111,7 +112,7 @@ test("(B) three images in same turn → -2 and -3 suffixes", async () => {
 
     assert.equal(saved.length, 3);
     assert.equal(path.basename(saved[0].path), "image-20260422-153045.png");
-    assert.equal(path.basename(saved[1].path), "image-20260422-153045-2.png");
+    assert.equal(path.basename(saved[1].path), "image-20260422-153045-2.gif");
     assert.equal(path.basename(saved[2].path), "image-20260422-153045-3.png");
 
     // All three exist with correct content.
@@ -133,6 +134,7 @@ test("(C) revised_prompt printed after saved: line", async () => {
     const saved = await saveCliImages(
       [
         {
+          format: "png",
           buffer: Buffer.from("zz"),
           revisedPrompt: "a fluffy orange cat sitting on a window sill"
         }
@@ -172,8 +174,8 @@ test("(D) file write failure → stderr logged, does not throw; next image conti
     const stdout = makeWritable();
     const stderr = makeWritable();
     const imgs = [
-      { buffer: Buffer.from("first"), id: "ig_first" },
-      { buffer: Buffer.from("second"), id: "ig_second" }
+      { format: "png", buffer: Buffer.from("first"), id: "ig_first" },
+      { format: "png", buffer: Buffer.from("second"), id: "ig_second" }
     ];
 
     let threw = false;
@@ -217,7 +219,7 @@ test("(E) uses process.cwd() when baseDir is not provided", async () => {
     const stderr = makeWritable();
 
     const saved = await saveCliImages(
-      [{ buffer: Buffer.from("hello") }],
+      [{ format: "png", buffer: Buffer.from("hello") }],
       { nowFn: frozenNow, stdout, stderr }
     );
 

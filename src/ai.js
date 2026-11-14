@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { imageGenerationTool, executeImageGeneration } from "./codex-images.js";
 import {
   getCodexAuthConfig,
   getCodexRequestCredentials,
   refreshCodexRequestCredentials
 } from "./codex-auth.js";
 
-const codexEndpoint = "https://chatgpt.com/backend-api/codex/responses";
+const codexBaseUrl = "https://chatgpt.com/backend-api/codex";
 const codexOriginator = "codex_cli_rs";
 const codexSessionId = randomUUID();
 const codexDebugResponseHeaderNames = new Set([
@@ -239,25 +240,47 @@ async function requestAiResponse(endpoint, init) {
   }
 }
 
-async function requestCodexResponse(body, credentials) {
-  const requestId = randomUUID();
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-    Authorization: `Bearer ${credentials.accessToken}`,
-    originator: codexOriginator,
-    session_id: codexSessionId,
-    "x-client-request-id": requestId
-  };
-  if (credentials.accountId) {
-    headers["ChatGPT-Account-Id"] = credentials.accountId;
+async function requestCodex(path, body, imageTurnId) {
+  let credentials = await getCodexRequestCredentials();
+  if (!credentials) {
+    throw new Error("Codex provider is not configured (auth file or bootstrap credentials missing)");
   }
-
-  return requestAiResponse(codexEndpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body)
-  });
+  for (let attempt = 0; ; attempt++) {
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: imageTurnId ? "application/json" : "text/event-stream",
+      Authorization: `Bearer ${credentials.accessToken}`,
+      originator: codexOriginator,
+      session_id: codexSessionId,
+      "x-client-request-id": randomUUID()
+    };
+    if (credentials.accountId) headers["ChatGPT-Account-Id"] = credentials.accountId;
+    if (imageTurnId) headers["x-codex-image-turn-id"] = imageTurnId;
+    const init = { method: "POST", headers, body: JSON.stringify(body) };
+    // Images return one JSON result; their deadline includes reading its body.
+    const res = imageTurnId
+      ? await fetch(`${codexBaseUrl}/${path}`, { ...init, signal: AbortSignal.timeout(aiIdleTimeoutMs) })
+      : await requestAiResponse(`${codexBaseUrl}/${path}`, init);
+    if (attempt === 0 && (res.status === 401 || res.status === 403)) {
+      credentials = await refreshCodexRequestCredentials(credentials.accessToken);
+      continue;
+    }
+    if (!imageTurnId) return res;
+    if (!res.ok) {
+      if (res.status === 400) {
+        const error = await res.json().catch(() => null);
+        if (error?.detail === "GIF output is not enabled for this request.") {
+          throw new Error("Codex GIF output is not enabled for this request. Do not retry the same GIF request.");
+        }
+      }
+      throw new Error(`Codex image request failed (HTTP ${res.status})`);
+    }
+    try {
+      return await res.json();
+    } catch {
+      throw new Error("Codex image request returned invalid JSON");
+    }
+  }
 }
 
 function addOriginalUserTurnProtocol(messages) {
@@ -415,7 +438,7 @@ async function* readSseEvents(stream, debug = false) {
   }
 }
 
-async function parseCodexSseStream(stream, onDelta, onImage, onImageEvent, itemCollector, onFileEvent) {
+async function parseCodexSseStream(stream, onDelta, itemCollector, onFileEvent) {
   let deltaText = "";
   let fallbackText = "";
   let finalText;
@@ -460,10 +483,7 @@ async function parseCodexSseStream(stream, onDelta, onImage, onImageEvent, itemC
       }
     }
 
-    // function_call arguments stream as deltas too, but the complete JSON string
-    // arrives on the output_item.done item below (same approach as
-    // image_generation_call). Consume these events so they never reach the
-    // fallback text extraction.
+    // Complete arguments arrive on output_item.done, not in the text stream.
     if (
       typeof event?.type === "string" &&
       event.type.startsWith("response.function_call_arguments.")
@@ -487,70 +507,6 @@ async function parseCodexSseStream(stream, onDelta, onImage, onImageEvent, itemC
       if (event.item.type !== "message") {
         return;
       }
-    }
-
-    // Image generation lifecycle events: in_progress, generating, partial_image,
-    // completed. These do not carry the final base64 (that arrives via
-    // response.output_item.done below) but signal that generation is actively
-    // happening server-side. We surface them via onImageEvent so callers can
-    // show progress and distinguish "empty response" from "image generation
-    // that didn't complete in this attempt".
-    if (typeof event?.type === "string" && event.type.startsWith("response.image_generation_call.")) {
-      if (typeof onImageEvent === "function") {
-        try {
-          await onImageEvent({ type: event.type, itemId: event.item_id });
-        } catch (cbErr) {
-          console.error(`[ai][image] onImageEvent callback threw type=${event.type}`, cbErr);
-        }
-      }
-      return;
-    }
-
-    // image_generation_call: must be evaluated BEFORE text fallback extraction so
-    // image events are not mistakenly picked up as text output. We gate only on
-    // the presence of a non-empty `result` string (the base64 payload) — status
-    // values vary across backend versions (`completed`, `done`, etc.) and are
-    // not reliable discriminators.
-    if (
-      event?.type === "response.output_item.done" &&
-      event.item?.type === "image_generation_call"
-    ) {
-      if (typeof event.item?.result === "string" && event.item.result) {
-        // Buffer.from(string, "base64") never throws — invalid chars are
-        // silently dropped, which yields an empty buffer for fully-garbage
-        // input. The typeof guard above also rules out non-string inputs that
-        // could trigger a throw. So a catch is unnecessary; the length check
-        // below is the only signal of decode trouble we can observe here.
-        const imageBuffer = Buffer.from(event.item.result, "base64");
-
-        if (imageBuffer.length === 0) {
-          console.warn(
-            `[ai][image] decoded empty buffer (likely invalid base64) id=${event.item.id}`
-          );
-          return;
-        }
-
-        if (typeof onImage === "function") {
-          const revisedPrompt =
-            typeof event.item.revised_prompt === "string"
-              ? event.item.revised_prompt.trim() || undefined
-              : undefined;
-          try {
-            await onImage(imageBuffer, { id: event.item.id, revisedPrompt });
-          } catch (cbErr) {
-            console.error(
-              `[ai][image] onImage callback threw id=${event.item.id}`,
-              cbErr
-            );
-          }
-        }
-      } else if (debug) {
-        process.stderr.write(
-          `[codex-sse][image_done_no_result] status=${event.item?.status} keys=${Object.keys(event.item || {}).join(",")}\n`
-        );
-      }
-      // Consume this event; do NOT fall through to the text fallback extraction.
-      return;
     }
 
     if (event.type === "response.output_item.done" && event.item?.type === "message") {
@@ -735,12 +691,14 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
     tools.push({ type: "web_search" });
   }
   if (imageGeneration) {
-    tools.push({ type: "image_generation", output_format: "png" });
+    tools.push(imageGenerationTool);
   }
   if (onFile) {
     tools.push(codexAttachFileTool);
   }
   const handleAttachFile = onFile ? createAttachFileHandler(onFile) : undefined;
+  const hasFunctionTools = Boolean(handleAttachFile || imageGeneration);
+  const imageTurnId = imageGeneration ? randomUUID() : undefined;
 
   let input = toResponsesInput(context);
   // Single source of truth for text across tool rounds. Deltas and delta-less
@@ -776,33 +734,22 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
       stream: true,
       // reasoning items must round-trip with encrypted_content under
       // store:false, or follow-up requests carrying a function_call get 400.
-      include: handleAttachFile ? ["reasoning.encrypted_content"] : [],
+      include: hasFunctionTools ? ["reasoning.encrypted_content"] : [],
       prompt_cache_key: codexSessionId
     };
 
-    const collector = handleAttachFile ? { items: [] } : undefined;
+    const collector = hasFunctionTools ? { items: [] } : undefined;
     const lenBefore = cumulativeText.length;
     let roundText;
 
     try {
-      let credentials = await getCodexRequestCredentials();
-      if (!credentials) {
-        throw new Error(
-          "Codex provider is not configured (auth file or bootstrap credentials missing)"
-        );
-      }
-
       if (process.env.CODEX_SSE_DEBUG === "1") {
         process.stderr.write(
           `[codex-sse][request] body=${JSON.stringify(body)}\n`
         );
       }
 
-      let res = await requestCodexResponse(body, credentials);
-      if (res.status === 401 || res.status === 403) {
-        credentials = await refreshCodexRequestCredentials(credentials.accessToken);
-        res = await requestCodexResponse(body, credentials);
-      }
+      const res = await requestCodex("responses", body);
 
       if (process.env.CODEX_SSE_DEBUG === "1") {
         const headerNames = [];
@@ -831,7 +778,7 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
 
       if (res.body) {
         roundText = await parseCodexSseStream(
-          res.body, loopOnDelta, onImage, onImageEvent, collector, onFileEvent
+          res.body, loopOnDelta, collector, onFileEvent
         );
       } else {
         // Non-streaming fallback: tool loop unsupported here, return text only.
@@ -848,7 +795,7 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
       }
     } catch (err) {
       if (round > 0) {
-        console.warn(`[ai] attach_file follow-up round ${round + 1} failed`, err);
+        console.warn(`[ai] tool follow-up round ${round + 1} failed`, err);
       }
       throw err;
     }
@@ -860,20 +807,35 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
     }
 
     const functionCalls = (collector?.items || []).filter((it) => it?.type === "function_call");
-    if (!handleAttachFile || functionCalls.length === 0) {
+    if (functionCalls.length === 0) {
       return cumulativeText;
     }
     if (round >= maxToolRounds) {
-      console.warn(`[ai] attach_file tool round limit reached (${maxToolRounds}), stopping loop`);
+      console.warn(`[ai] tool round limit reached (${maxToolRounds}), stopping loop`);
       return cumulativeText;
     }
 
     const outputs = [];
     for (const fc of functionCalls) {
       const result =
-        fc.name === attachFileToolName
+        fc.name === attachFileToolName && handleAttachFile
           ? await handleAttachFile(fc.arguments)
-          : { output: `Error: unknown tool ${fc.name}`, isError: true };
+          : fc.name === imageGenerationTool.name && imageGeneration
+            ? await executeImageGeneration(fc.arguments, [...input, ...outputs], fc.call_id, {
+                model: options.imageGenerationModel,
+                request: async (path, body) => {
+                  if (onImageEvent) {
+                    try {
+                      await onImageEvent({ type: "image_generation.started", itemId: fc.id, callId: fc.call_id });
+                    } catch (error) {
+                      console.error("[ai][image] onImageEvent callback threw", error);
+                    }
+                  }
+                  return requestCodex(path, body, imageTurnId);
+                },
+                onImage
+              })
+            : { output: `Error: unknown tool ${fc.name}`, isError: true };
       outputs.push({ type: "function_call_output", call_id: fc.call_id, output: result.output });
     }
 
@@ -1097,10 +1059,7 @@ export async function createAiResponse(context, options = {}) {
     return undefined;
   };
   const onImageEvent = async (evt) => {
-    // Any lifecycle event (in_progress, generating, partial_image, completed)
-    // means the server is actively generating — log once per attempt so users
-    // know the long wait is real work, and use the flag to differentiate the
-    // retry warning below.
+    // Announce the first Images API request; streamed arguments alone can still be retried.
     const firstEventInAttempt = !imageActivity;
     if (firstEventInAttempt) {
       console.log(`[ai] image generation in progress... (${evt?.type})`);
@@ -1159,30 +1118,26 @@ export async function createAiResponse(context, options = {}) {
           : await callCodex(model, context, systemPrompt, webSearch, wrappedOnDelta, {
               reasoningEffort: options.reasoningEffort,
               imageGeneration,
+              imageGenerationModel: options.imageGenerationModel,
               onImage: wrappedOnImage,
               onImageEvent,
               onFile: wrappedOnFile,
               onFileEvent
             });
 
-        if (result.trim() || imageCount > 0 || fileCount > 0) {
+        // A completed image-tool attempt must not restart the whole conversation.
+        if (result.trim() || imageCount > 0 || fileCount > 0 || imageActivity) {
           return result.trim() ? result : "";
         }
 
-        if (imageActivity) {
-          console.warn(
-            `[ai] image generation did not deliver a completed image from provider=${provider} model=${model} attempt=${attempt + 1}/${emptyRetryCount + 1} (retrying)`
-          );
-        } else {
-          console.warn(
-            `[ai] empty response from provider=${provider} model=${model} attempt=${attempt + 1}/${emptyRetryCount + 1}`
-          );
-        }
+        console.warn(
+          `[ai] empty response from provider=${provider} model=${model} attempt=${attempt + 1}/${emptyRetryCount + 1}`
+        );
       } catch (error) {
         lastError = error;
         // Retrying after output starts would mix two answers or repeat tools.
         // Let connectors preserve the partial text and report the failure.
-        if (textStarted || imageCount > 0 || fileCount > 0) throw error;
+        if (textStarted || imageCount > 0 || fileCount > 0 || imageActivity) throw error;
         if (error instanceof RateLimitError && models.indexOf(model) < models.length - 1) {
           console.warn(`[ai] ${error.message}, falling back to next model`);
           movedToNextModel = true;

@@ -50,7 +50,7 @@ export function sanitizeFilenameId(id) {
  * images array is empty.
  *
  * @param {object} client - @slack/bolt WebClient (or compatible stub).
- * @param {Array<{id: string, buffer: Buffer, revisedPrompt?: string}>} images
+ * @param {Array<{id: string, buffer: Buffer, revisedPrompt?: string, format: "png" | "gif"}>} images
  * @param {object} ctx
  * @param {string} ctx.channelId                - Slack channel id.
  * @param {string|undefined} ctx.threadTs       - Thread timestamp or undefined.
@@ -70,7 +70,7 @@ export async function deliverSlackImages(client, images, ctx = {}) {
     const safeComment = image?.revisedPrompt
       ? sanitizeSlackMentions(image.revisedPrompt)
       : undefined;
-    const filename = `image-${sanitizeFilenameId(image?.id)}.png`;
+    const filename = `image-${sanitizeFilenameId(image?.id)}.${image.format}`;
     try {
       await runWithRetry(
         () =>
@@ -687,6 +687,7 @@ export async function startSlackBot(config, options) {
         webSearch: config.webSearch,
         systemPrompt: config.systemPrompt,
         imageGeneration: imageGenerationEnabled,
+        imageGenerationModel: config.imageGenerationModel,
         onFile: (file) => {
           collectedFiles.push(file);
         },
@@ -718,7 +719,8 @@ export async function startSlackBot(config, options) {
               collectedImages.push({
                 id: meta?.id,
                 buffer,
-                revisedPrompt: meta?.revisedPrompt
+                revisedPrompt: meta?.revisedPrompt,
+                format: meta.format
               });
             }
           : undefined,

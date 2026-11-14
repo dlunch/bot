@@ -475,47 +475,33 @@ test("B2 codex: without onFile the request is unchanged (no tool, empty include,
   }
 });
 
-test("B2 codex: function_call and image_generation_call coexist without interference", async () => {
+test("Codex image and file function calls coexist with reasoning replay", async () => {
   const authStub = installCodexAuth();
   let calls = 0;
-  const fetchMock = installFetchMock(
-    makeCodexFetchHandler(() => {
-      calls++;
-      if (calls === 1) {
-        return (
-          sseEvent({
-            type: "response.output_item.done",
-            item: {
-              type: "image_generation_call",
-              id: "ig_1",
-              status: "completed",
-              result: HELLO_B64
-            }
-          }) + codexToolCallRound1Sse()
-        );
-      }
-      return sseEvent({ type: "response.output_text.delta", delta: "both delivered" });
-    })
-  );
-
+  const imageCall = { type: "function_call", id: "image-item", call_id: "image-call", name: "generate_image", arguments: JSON.stringify({ prompt: "Draw a cat" }) };
+  const fetchMock = installFetchMock(async (url, init) => {
+    if (url.endsWith("/images/generations")) return Response.json({ data: [{ b64_json: HELLO_B64 }] });
+    assert.ok(url.endsWith("/codex/responses"));
+    calls++;
+    if (calls === 1) return fakeOkResponseWithStream(
+      sseEvent({ type: "response.output_item.done", item: imageCall }) + codexToolCallRound1Sse()
+    );
+    const body = JSON.parse(init.body);
+    assert.deepEqual(body.input.find((item) => item.type === "reasoning"), reasoningItem);
+    assert.deepEqual(body.input.filter((item) => item.type === "function_call_output").map((item) => item.call_id), ["image-call", functionCallItem.call_id]);
+    return fakeOkResponseWithStream(sseEvent({ type: "response.output_text.delta", delta: "both delivered" }));
+  });
   try {
     const files = [];
     const images = [];
-    const result = await callCodex(
-      "gpt-5",
-      [{ role: "user", content: "draw and attach" }],
-      "sys",
-      false,
-      undefined,
-      {
-        imageGeneration: true,
-        onImage: (buf, meta) => images.push({ buf, meta }),
-        onFile: (f) => files.push(f)
-      }
-    );
+    const result = await callCodex("gpt-5", [{ role: "user", content: "draw and attach" }], "sys", false, undefined, {
+      imageGeneration: true,
+      onImage: (buf, meta) => images.push({ buf, meta }),
+      onFile: (f) => files.push(f)
+    });
     assert.equal(files.length, 1);
     assert.equal(images.length, 1);
-    assert.equal(images[0].meta.id, "ig_1");
+    assert.equal(images[0].meta.id, "image-call");
     assert.equal(result, "Here is the script.\nboth delivered");
   } finally {
     fetchMock.restore();

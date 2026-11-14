@@ -5,7 +5,8 @@
     "reasoningEffort": "medium",
     "systemPrompt": "You are a helpful CLI assistant.",
     "webSearch": false,
-    "imageGeneration": true
+    "imageGeneration": true,
+    "imageGenerationModel": "gpt-image-2.6-sunburst"
   },
   "slack": [
     {
@@ -16,7 +17,8 @@
       "reasoningEffort": "medium",
       "systemPrompt": "You are a helpful Slack assistant.",
       "webSearch": false,
-      "imageGeneration": false
+      "imageGeneration": false,
+      "imageGenerationModel": "gpt-image-2.6-sunburst"
     }
   ],
   "discord": [
@@ -27,7 +29,8 @@
       "reasoningEffort": "medium",
       "systemPrompt": "You are a helpful Discord assistant.",
       "webSearch": false,
-      "imageGeneration": false
+      "imageGeneration": false,
+      "imageGenerationModel": "gpt-image-2.6-sunburst"
     }
   ],
   "irc": [

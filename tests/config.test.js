@@ -75,23 +75,22 @@ test("invalid reasoning effort fails config loading instead of using the model d
   }
 });
 
-test("(A) Slack bot config with imageGeneration: true → parsed as true", async (t) => {
-  const { file, cleanup } = await writeTempServices({
-    slack: [
-      {
-        name: "main",
-        botToken: "xoxb-x",
-        appToken: "xapp-x",
-        model: "gpt-5.3-codex",
-        imageGeneration: true
-      }
-    ]
-  });
+test("image generation settings are normalized for Slack, Discord, and CLI", async (t) => {
+  const entry = {
+    model: "gpt-test",
+    imageGeneration: true,
+    imageGenerationModel: " custom-image-model "
+  };
+  const payload = { slack: [entry], discord: [entry], cli: entry };
+  const { file, cleanup } = await writeTempServices(payload);
   t.after(cleanup);
 
   const cfg = await loadServicesConfig(file);
-  assert.equal(cfg.slack.length, 1);
-  assert.equal(cfg.slack[0].imageGeneration, true);
+  t.mock.method(fs, "readFile", async () => JSON.stringify(payload));
+  for (const config of [cfg.slack[0], cfg.discord[0], cfg.cli, await loadCliConfig()]) {
+    assert.equal(config.imageGeneration, true);
+    assert.equal(config.imageGenerationModel, "custom-image-model");
+  }
 });
 
 test("(B) Slack bot config without imageGeneration field → defaults to false", async (t) => {
@@ -109,6 +108,7 @@ test("(B) Slack bot config without imageGeneration field → defaults to false",
 
   const cfg = await loadServicesConfig(file);
   assert.equal(cfg.slack[0].imageGeneration, false);
+  assert.equal(cfg.slack[0].imageGenerationModel, undefined);
 });
 
 test("(C) imageGeneration: \"true\" (string) → false (strict ===)", async (t) => {

@@ -3,6 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { animatedGif } from "./fixtures/images.js";
 
 import {
   deliverDiscordImages,
@@ -74,7 +75,7 @@ test("(B) deliverDiscordImages with one image calls channel.send once with corre
   const message = makeFakeMessage();
   const buffer = Buffer.from("fake-png-bytes");
   const images = [
-    { id: "ig_abc", buffer, revisedPrompt: "a friendly cat  " }
+    { id: "ig_abc", format: "png", buffer, revisedPrompt: "a friendly cat  " }
   ];
 
   const silence = silenceConsole();
@@ -105,7 +106,7 @@ test("(B) deliverDiscordImages with one image calls channel.send once with corre
 test("(B2) deliverDiscordImages uses empty content when revisedPrompt is missing", async () => {
   const message = makeFakeMessage();
   const buffer = Buffer.from([0, 1, 2]);
-  const images = [{ id: "ig_no_prompt", buffer }];
+  const images = [{ id: "ig_no_prompt", format: "png", buffer }];
 
   const silence = silenceConsole();
   try {
@@ -121,8 +122,8 @@ test("(B2) deliverDiscordImages uses empty content when revisedPrompt is missing
 test("deliverDiscordImages omits reply references for thread content and embeds", async () => {
   const message = makeFakeMessage({ inThread: true });
   const images = [
-    { id: "short", buffer: Buffer.from("short"), revisedPrompt: "short prompt" },
-    { id: "long", buffer: Buffer.from("long"), revisedPrompt: "x".repeat(2_001) }
+    { id: "short", format: "png", buffer: Buffer.from("short"), revisedPrompt: "short prompt" },
+    { id: "long", format: "gif", buffer: animatedGif, revisedPrompt: "x".repeat(2_001) }
   ];
 
   const silence = silenceConsole();
@@ -136,6 +137,9 @@ test("deliverDiscordImages omits reply references for thread content and embeds"
   assert.equal(Object.hasOwn(message.sendCalls[0], "reply"), false);
   assert.equal(Object.hasOwn(message.sendCalls[1], "reply"), false);
   assert.equal(message.sendCalls[1].embeds.length, 1);
+  assert.equal(message.sendCalls[1].files[0].name, "image-long.gif");
+  assert.equal(message.sendCalls[1].files[0].attachment, animatedGif);
+  assert.equal(message.sendCalls[1].embeds[0].data.image.url, "attachment://image-long.gif");
 });
 
 // ---------------------------------------------------------------------------
@@ -145,9 +149,9 @@ test("deliverDiscordImages omits reply references for thread content and embeds"
 test("(C) deliverDiscordImages with multiple images sends one message per image with its own prompt", async () => {
   const message = makeFakeMessage();
   const images = [
-    { id: "ig_1", buffer: Buffer.from("a"), revisedPrompt: "prompt-A" },
-    { id: "ig/2", buffer: Buffer.from("b"), revisedPrompt: "prompt-B" },
-    { id: "ig 3", buffer: Buffer.from("c") }
+    { id: "ig_1", format: "png", buffer: Buffer.from("a"), revisedPrompt: "prompt-A" },
+    { id: "ig/2", format: "png", buffer: Buffer.from("b"), revisedPrompt: "prompt-B" },
+    { id: "ig 3", format: "png", buffer: Buffer.from("c") }
   ];
 
   const silence = silenceConsole();
@@ -191,8 +195,8 @@ test("(D) send failure on first image posts error fallback and continues to rema
   const message = { id: "src-msg-2", channel };
 
   const images = [
-    { id: "ig_bad", buffer: Buffer.from("x"), revisedPrompt: "first" },
-    { id: "ig_ok", buffer: Buffer.from("y"), revisedPrompt: "second" }
+    { id: "ig_bad", format: "png", buffer: Buffer.from("x"), revisedPrompt: "first" },
+    { id: "ig_ok", format: "png", buffer: Buffer.from("y"), revisedPrompt: "second" }
   ];
 
   const silence = silenceConsole();
@@ -253,7 +257,7 @@ test("(F) deliverDiscordImages logs and returns when channel.send is unavailable
   const silence = silenceConsole();
   try {
     await deliverDiscordImages(message, {
-      images: [{ id: "ig_x", buffer: Buffer.from("x") }]
+      images: [{ id: "ig_x", format: "png", buffer: Buffer.from("x") }]
     });
   } finally {
     silence.restore();

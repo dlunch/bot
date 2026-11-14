@@ -64,11 +64,13 @@ auth:
 # reasoningEffort (optional): Codex reasoning effort. 생략하면 모델 기본값.
 # none/minimal/low/medium/high/xhigh/max 중 모델이 지원하는 값. Anthropic에는 적용하지 않음.
 #
-# imageGeneration (optional, default false): Codex 백엔드의 image_generation
-# 내장 툴을 해당 봇에서 활성화한다. Slack/Discord/CLI에서 사용 가능.
+# imageGeneration (optional, default false): enable Codex image generation
+# and animated GIF output through generate_image for Slack/Discord/CLI.
 # - Boolean literal만 허용 (true/false). 문자열 "true"는 false로 처리됨 (strict 비교).
 # - Anthropic provider 경로에서는 무시된다 (기동 시 warn 로그).
 # - IRC는 이미지 첨부가 불가능하여 필드를 설정해도 동작에 영향이 없다 (inert).
+# imageGenerationModel (optional): image generation/edit model, independent of
+# the text models above. Defaults to gpt-image-2.6-sunburst.
 #
 # config:
 #   providers:
@@ -84,12 +86,14 @@ auth:
 #         models: ["gpt-5.3-codex", "claude-sonnet-4-20250514"]
 #         reasoningEffort: medium
 #         webSearch: true
-#         imageGeneration: false  # Codex image_generation 툴 활성화 여부 (Boolean literal만)
+#         imageGeneration: false  # Enable the Codex generate_image tool (Boolean literal only)
+#         imageGenerationModel: gpt-image-2.6-sunburst
 #     discord:
 #       - name: main
 #         botToken: "..."
 #         models: ["claude-sonnet-4-20250514"]
 #         imageGeneration: false
+#         imageGenerationModel: gpt-image-2.6-sunburst
 #     irc: []
 #     cli:
 #       name: dev
@@ -98,6 +102,7 @@ auth:
 #       systemPrompt: "You are a helpful CLI assistant."
 #       webSearch: false
 #       imageGeneration: true
+#       imageGenerationModel: gpt-image-2.6-sunburst
 config:
   servicesExistingSecret: ""
 

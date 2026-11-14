@@ -3,6 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { animatedGif } from "./fixtures/images.js";
 
 import {
   sanitizeSlackMentions,
@@ -45,7 +46,8 @@ function makeImage(id, revisedPrompt) {
   return {
     id,
     buffer: Buffer.from(`pixel-bytes-${id}`),
-    revisedPrompt
+    revisedPrompt,
+    format: "png"
   };
 }
 
@@ -159,7 +161,7 @@ test("(D) deliverSlackImages uploads each image with sanitized initial_comment a
   const { client, calls } = makeSlackClientMock();
   const images = [
     makeImage("ig_abc", "관련 팀 <!channel> 고양이 <@U123>"),
-    makeImage("ig_xyz/123", undefined)
+    { ...makeImage("ig_xyz/123", undefined), buffer: animatedGif, format: "gif" }
   ];
 
   await deliverSlackImages(client, images, {
@@ -185,7 +187,8 @@ test("(D) deliverSlackImages uploads each image with sanitized initial_comment a
   assert.equal(first.alt_txt, first.initial_comment);
 
   const second = calls.filesUploadV2[1];
-  assert.equal(second.filename, "image-ig_xyz_123.png");
+  assert.equal(second.filename, "image-ig_xyz_123.gif");
+  assert.equal(second.file, animatedGif);
   // No revised prompt → initial_comment and alt_txt are undefined.
   assert.equal(second.initial_comment, undefined);
   assert.equal(second.alt_txt, undefined);

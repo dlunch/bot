@@ -30,7 +30,7 @@ export function sanitizeFilenameId(id) {
  *
  * @param {object} message - The originating Discord message, used to select
  *   the destination channel and the non-thread reply reference.
- * @param {{images: Array<{id: string, buffer: Buffer, revisedPrompt?: string}>}} opts
+ * @param {{images: Array<{id: string, buffer: Buffer, revisedPrompt?: string, format: "png" | "gif"}>}} opts
  */
 export async function deliverDiscordImages(message, { images } = {}) {
   if (!Array.isArray(images) || images.length === 0) {
@@ -55,7 +55,7 @@ export async function deliverDiscordImages(message, { images } = {}) {
   for (const image of images) {
     const rawPrompt =
       typeof image?.revisedPrompt === "string" ? image.revisedPrompt.trim() : "";
-    const filename = `image-${sanitizeFilenameId(image?.id)}.png`;
+    const filename = `image-${sanitizeFilenameId(image?.id)}.${image.format}`;
     try {
       const attachment = new AttachmentBuilder(image.buffer, { name: filename });
       const replyPayload = channel.isThread()
@@ -726,6 +726,7 @@ export async function startDiscordBot(config, options) {
         webSearch: config.webSearch,
         systemPrompt: config.systemPrompt,
         imageGeneration: imageGenerationEnabled,
+        imageGenerationModel: config.imageGenerationModel,
         onFile: (file) => {
           collectedFiles.push(file);
         },
@@ -755,7 +756,8 @@ export async function startDiscordBot(config, options) {
               collectedImages.push({
                 id: meta?.id,
                 buffer,
-                revisedPrompt: meta?.revisedPrompt
+                revisedPrompt: meta?.revisedPrompt,
+                format: meta.format
               });
             }
           : undefined,

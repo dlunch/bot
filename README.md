@@ -36,7 +36,8 @@ CLI 설정(`config/services.json`의 `cli` 섹션, required):
     "reasoningEffort": "medium",
     "systemPrompt": "You are a helpful CLI assistant.",
     "webSearch": false,
-    "imageGeneration": true
+    "imageGeneration": true,
+    "imageGenerationModel": "gpt-image-2.6-sunburst"
   }
 }
 ```
@@ -144,13 +145,17 @@ Helm에서도 `config.services.slack[]`, `discord[]`, `irc[]`의 각 항목에 �
 
 ## 5) 이미지 생성 (옵션)
 
-Slack / Discord / CLI 봇은 Codex의 `image_generation` 내장 툴을 사용해 이미지를 생성할 수 있습니다. 봇별 설정에 `imageGeneration: true`를 추가하면 모델이 대화 맥락에 따라 이미지 생성 여부를 직접 결정합니다. 예를 들어 "고양이 그려줘" 같은 요청에는:
+Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image` 함수 도구로 정지 이미지와 움직이는 GIF 생성을 요청할 수 있습니다. 봇별 설정에 `imageGeneration: true`를 추가하면 모델이 대화 맥락에 따라 이미지 생성 여부와 GIF 사용 여부를 결정합니다. "고양이 그려줘" 또는 "고양이가 손을 흔드는 움직이는 GIF를 만들어 줘"처럼 요청할 수 있으며, 대화에 첨부한 정지 이미지를 참고해 편집할 수도 있습니다.
 
-- Slack / Discord: 스트리밍이 끝난 뒤 같은 스레드/채널에 PNG 파일을 새 메시지로 첨부하고, `revised_prompt`를 메시지 본문으로 노출합니다.
-- CLI: 현재 작업 디렉토리에 `image-<YYYYMMDD>-<HHMMSS>[-<index>].png` 형식으로 저장하고 경로를 stdout에 출력합니다.
+`imageGenerationModel`로 이미지 생성·편집 모델을 지정할 수 있습니다. 생략하면 `gpt-image-2.6-sunburst`를 사용하며, 대화를 처리하는 `model` / `models` 설정과는 별개입니다. Helm에서는 각 Slack / Discord / CLI 서비스 항목에 같은 필드를 지정합니다.
+
+- Slack / Discord: 응답이 끝난 뒤 같은 스레드/채널에 PNG 또는 GIF 파일을 새 메시지로 첨부하고, 이미지 생성에 사용한 프롬프트를 함께 표시합니다.
+- CLI: 현재 작업 디렉토리에 `image-<YYYYMMDD>-<HHMMSS>[-<index>].png` 또는 `.gif` 형식으로 저장하고 경로를 stdout에 출력합니다.
+- GIF는 2~16프레임의 간단한 반복 애니메이션을 지원하며, 생성된 파일을 변환하지 않고 그대로 전달합니다.
 
 주의 사항:
 
+- GIF 생성은 Codex 백엔드에서 해당 요청에 GIF 출력을 허용해야 사용할 수 있습니다. 허용되지 않으면 `GIF output is not enabled for this request.`라는 지원 제한 사유를 모델에 전달합니다.
 - Slack에서 이미지 첨부를 사용하려면 `files:write` OAuth scope가 Bot Token Scopes에 추가되어 있어야 합니다. 없으면 업로드 시 `missing_scope` 에러가 발생합니다.
 - `imageGeneration`은 Boolean literal(`true` / `false`)만 받습니다. 문자열 `"true"`는 false로 처리됩니다(strict `=== true` 비교).
 - 생략하거나 `false`이면 기존 텍스트 응답 페이로드와 바이트 레벨로 동일하게 동작합니다(회귀 없음).
@@ -167,7 +172,8 @@ Slack / Discord / CLI 봇은 Codex의 `image_generation` 내장 툴을 사용해
       "botToken": "xoxb-...",
       "appToken": "xapp-...",
       "model": "gpt-5.3-codex",
-      "imageGeneration": true
+      "imageGeneration": true,
+      "imageGenerationModel": "gpt-image-2.6-sunburst"
     }
   ]
 }

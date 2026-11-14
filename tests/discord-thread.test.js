@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { animatedGif } from "./fixtures/images.js";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 
@@ -501,7 +502,7 @@ test("applies thread and channel reply policy to image progress, placeholder, an
   let imageFetches = 0;
   const listener = await startDiscordHarness(
     t,
-    async (url) => {
+    async (url, init) => {
       if (String(url).includes("auth.openai.com")) {
         authFetches += 1;
         return {
@@ -514,26 +515,26 @@ test("applies thread and channel reply policy to image progress, placeholder, an
           })
         };
       }
+      if (String(url).endsWith("/images/generations")) {
+        imageFetches++;
+        assert.equal(JSON.parse(init.body).model, "custom-image-model");
+        return Response.json({ data: [{ b64_json: animatedGif.toString("base64") }] });
+      }
       assert.match(String(url), /codex\/responses/);
-      imageFetches += 1;
+      const body = JSON.parse(init.body);
+      if (body.input.some((item) => item.type === "function_call_output")) {
+        return anthropicStreamResponse([], "response.completed");
+      }
+      const item = {
+        type: "function_call", id: `item-${imageFetches + 1}`, call_id: `image-${imageFetches + 1}`,
+        name: "generate_image", arguments: JSON.stringify({ prompt: "generated image", gif: {} })
+      };
       return anthropicStreamResponse([
-        {
-          type: "response.image_generation_call.in_progress",
-          item_id: `image-${imageFetches}`
-        },
-        {
-          type: "response.output_item.done",
-          item: {
-            type: "image_generation_call",
-            id: `image-${imageFetches}`,
-            status: "completed",
-            result: Buffer.from(`image-${imageFetches}`).toString("base64"),
-            revised_prompt: "generated image"
-          }
-        }
+        { type: "response.output_item.added", item },
+        { type: "response.output_item.done", item }
       ], "response.completed");
     },
-    { models: ["image-model"], providers: {}, imageGeneration: true }
+    { models: ["image-model"], providers: {}, imageGeneration: true, imageGenerationModel: "custom-image-model" }
   );
 
   const thread = createDiscordMessage();
@@ -542,7 +543,8 @@ test("applies thread and channel reply policy to image progress, placeholder, an
   assert.equal(thread.calls.send.length, 3);
   assert.equal(thread.calls.send[0].content, "🎨 이미지 생성 중...");
   assert.equal(thread.calls.send[1].content, "이미지를 생성했습니다.");
-  assert.equal(thread.calls.send[2].files[0].name, "image-image-1.png");
+  assert.equal(thread.calls.send[2].files[0].name, "image-image-1.gif");
+  assert.equal(thread.calls.send[2].files[0].attachment.equals(animatedGif), true);
   for (const payload of thread.calls.send) {
     assert.equal(Object.hasOwn(payload, "reply"), false);
   }
