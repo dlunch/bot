@@ -97,8 +97,7 @@ async function startSlackHandlerHarness(t, fetchImpl, streamUpdateMs = 0) {
       name: "context-test",
       appToken: "xapp-test",
       botToken: "xoxb-test",
-      models: ["test-model"],
-      providers: { anthropic: { models: ["test-model"] } },
+      models: [{ provider: "anthropic", name: "test-model" }],
       webSearch: false,
       systemPrompt: "test",
       imageGeneration: false
@@ -715,7 +714,7 @@ test("carries Slack past and current images through to their delimited Codex req
     maxContextBytes: 20_000,
     withRetry: async (action) => action()
   });
-  await createAiResponse(context, { model: "gpt-5", emptyRetryCount: 0 });
+  await createAiResponse(context, { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 });
 
   assert.deepEqual(providerBody.input.map(({ role }) => role), [
     "user", "assistant", "user", "assistant", "user"

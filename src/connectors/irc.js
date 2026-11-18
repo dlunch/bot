@@ -172,6 +172,7 @@ export async function completeIrcTurn(history, conversationKey, userMessage, gen
 
 export async function startIrcBot(config, options) {
   const { maxContextBytes } = options;
+  const modelList = config.models.map(({ name }) => name).join(", ");
   const host = config.server;
   const useTls = Boolean(config.ssl || config.tls);
   const port = Number(config.port || (useTls ? 6697 : 6667));
@@ -290,7 +291,6 @@ export async function startIrcBot(config, options) {
           userMessage,
           (context) => createAiResponse(context, {
             models: config.models,
-            providers: config.providers,
             reasoningEffort: config.reasoningEffort,
             webSearch: config.webSearch,
             systemPrompt: config.systemPrompt
@@ -298,7 +298,6 @@ export async function startIrcBot(config, options) {
         );
 
         if (!rawAnswer) {
-          const modelList = (config.models || []).join(", ") || "(none)";
           console.error(
             `[irc][message] empty response after retries name=${config.name} target=${replyTarget} models=${modelList}`
           );
@@ -340,7 +339,7 @@ export async function startIrcBot(config, options) {
       }
       readyResolve();
       console.log(
-        `[irc] connected name=${config.name} server=${host}:${port} ssl=${useTls} sasl=${saslEnabled} nick=${currentNick} channels=${channels.length} models=${(config.models || []).join(",")} web_search=${config.webSearch} system_prompt=${config.systemPrompt ? "service" : "default"}`
+        `[irc] connected name=${config.name} server=${host}:${port} ssl=${useTls} sasl=${saslEnabled} nick=${currentNick} channels=${channels.length} models=${modelList} web_search=${config.webSearch} system_prompt=${config.systemPrompt ? "service" : "default"}`
       );
       return;
     }

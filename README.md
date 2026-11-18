@@ -30,14 +30,12 @@ CLI 설정(`config/services.json`의 `cli` 섹션, required):
 
 ```json
 {
+  "models": [{ "provider": "codex", "name": "gpt-5.3-codex" }],
   "cli": {
     "name": "dev",
-    "model": "gpt-5.3-codex",
     "reasoningEffort": "medium",
     "systemPrompt": "You are a helpful CLI assistant.",
-    "webSearch": false,
-    "imageGeneration": true,
-    "imageGenerationModel": "gpt-image-2.6-sunburst"
+    "imageGeneration": true
   }
 }
 ```
@@ -65,23 +63,23 @@ CLI 명령:
 
 ```json
 {
+  "models": [{ "provider": "codex", "name": "gpt-5.3-codex" }],
+  "webSearch": false,
+  "imageGeneration": false,
   "slack": [
     {
       "name": "main",
-      "botToken": "xoxb-your-bot-token",
-      "appToken": "xapp-your-app-level-token",
-      "model": "gpt-5.3-codex",
+      "botTokenKey": "SLACK_MAIN_BOT_TOKEN",
+      "appTokenKey": "SLACK_MAIN_APP_TOKEN",
       "systemPrompt": "You are a helpful Slack assistant.",
-      "webSearch": false
+      "webSearch": true
     }
   ],
   "discord": [
     {
       "name": "main",
-      "botToken": "your-discord-bot-token",
-      "model": "gpt-5.3-codex",
-      "systemPrompt": "You are a helpful Discord assistant.",
-      "webSearch": false
+      "botTokenKey": "DISCORD_MAIN_BOT_TOKEN",
+      "systemPrompt": "You are a helpful Discord assistant."
     }
   ],
   "irc": [
@@ -98,19 +96,24 @@ CLI 명령:
         "enabled": true,
         "mechanism": "PLAIN",
         "username": "codexbot",
-        "password": "your-sasl-password"
+        "passwordKey": "IRC_LIBERA_SASL_PASSWORD"
       },
-      "model": "gpt-5.3-codex",
-      "systemPrompt": "You are a helpful IRC assistant.",
-      "webSearch": false
+      "systemPrompt": "You are a helpful IRC assistant."
     }
   ]
 }
 ```
 
 `config/services.example.json` 예시 파일도 함께 제공합니다.
-각 서비스 항목의 `model`은 필수이며, IRC는 `server`, `nick`, `channels`도 필수입니다.
-서비스별 `systemPrompt`를 넣으면 해당 서비스에만 적용됩니다.
+최상위 `models`는 대화 모델의 시도 순서입니다. 각 항목에 `provider`(`codex` 또는 `anthropic`)와
+모델 이름 `name`을 함께 적습니다. 첫 모델이 응답을 시작하기 전에 호출 한도에 걸리면 다음 모델을 시도합니다.
+Slack, Discord, IRC, CLI는 `models`, `webSearch`, `imageGeneration`, `imageGenerationModel`을 상속합니다.
+서비스에 따로 적은 항목만 바뀝니다. `models`는 목록 전체를 교체하고, `false`는 전역에서 켠 기능도 끕니다.
+
+`botTokenKey`, `appTokenKey`, IRC의 `passwordKey`와 `sasl.passwordKey`에는 자격 증명의 키 이름을 적습니다.
+로컬과 Docker에서는 키 앞에 `BOT_CREDENTIAL_`를 붙인 환경변수로 값을 제공합니다.
+예를 들어 `botTokenKey: SLACK_MAIN_BOT_TOKEN`은 `BOT_CREDENTIAL_SLACK_MAIN_BOT_TOKEN`을 읽습니다.
+IRC에는 `server`, `nick`, `channels`도 필요합니다. `systemPrompt`는 서비스별로 지정합니다.
 
 CLI와 Slack/Discord/IRC의 각 설정에 `"reasoningEffort": "high"`를 추가하면 Codex 요청의
 `reasoning.effort`로 전달됩니다. 생략하면 모델 기본값을 사용하며, Anthropic 요청에는
@@ -145,9 +148,9 @@ Helm에서도 `config.services.slack[]`, `discord[]`, `irc[]`의 각 항목에 �
 
 ## 5) 이미지 생성 (옵션)
 
-Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image` 함수 도구로 정지 이미지와 움직이는 GIF 생성을 요청할 수 있습니다. 봇별 설정에 `imageGeneration: true`를 추가하면 모델이 대화 맥락에 따라 이미지 생성 여부와 GIF 사용 여부를 결정합니다. "고양이 그려줘" 또는 "고양이가 손을 흔드는 움직이는 GIF를 만들어 줘"처럼 요청할 수 있으며, 대화에 첨부한 정지 이미지를 참고해 편집할 수도 있습니다.
+Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image` 함수 도구로 정지 이미지와 움직이는 GIF 생성을 요청할 수 있습니다. 전역 또는 서비스 설정에 `imageGeneration: true`를 추가하면 모델이 대화 맥락에 따라 이미지 생성 여부와 GIF 사용 여부를 결정합니다. "고양이 그려줘" 또는 "고양이가 손을 흔드는 움직이는 GIF를 만들어 줘"처럼 요청할 수 있으며, 대화에 첨부한 정지 이미지를 참고해 편집할 수도 있습니다.
 
-`imageGenerationModel`로 이미지 생성·편집 모델을 지정할 수 있습니다. 생략하면 `gpt-image-2.6-sunburst`를 사용하며, 대화를 처리하는 `model` / `models` 설정과는 별개입니다. Helm에서는 각 Slack / Discord / CLI 서비스 항목에 같은 필드를 지정합니다.
+`imageGenerationModel`은 이미지 생성·편집에 사용할 모델입니다. 전역과 서비스 설정에서 모두 생략하면 `gpt-image-2.6-sunburst`를 사용합니다.
 
 - Slack / Discord: 응답이 끝난 뒤 같은 스레드/채널에 PNG 또는 GIF 파일을 새 메시지로 첨부하고, 이미지 생성에 사용한 프롬프트를 함께 표시합니다.
 - CLI: 현재 작업 디렉토리에 `image-<YYYYMMDD>-<HHMMSS>[-<index>].png` 또는 `.gif` 형식으로 저장하고 경로를 stdout에 출력합니다.
@@ -162,18 +165,18 @@ Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image
 - IRC는 파일 첨부가 불가능하여 이 플래그를 설정해도 무시됩니다.
 - Anthropic provider 경로에서는 플래그가 무시되며 기동 시 `[ai] imageGeneration ignored for anthropic provider ...` 형태의 warn 로그가 한 번 남습니다.
 
-예시(`config/services.json`):
+다음 설정은 Slack 봇에서만 이미지 생성을 켭니다.
 
 ```json
 {
+  "models": [{ "provider": "codex", "name": "gpt-5.3-codex" }],
+  "imageGenerationModel": "gpt-image-2.6-sunburst",
   "slack": [
     {
       "name": "main",
-      "botToken": "xoxb-...",
-      "appToken": "xapp-...",
-      "model": "gpt-5.3-codex",
-      "imageGeneration": true,
-      "imageGenerationModel": "gpt-image-2.6-sunburst"
+      "botTokenKey": "SLACK_MAIN_BOT_TOKEN",
+      "appTokenKey": "SLACK_MAIN_APP_TOKEN",
+      "imageGeneration": true
     }
   ]
 }
@@ -183,7 +186,7 @@ Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image
 
 - IRC 서버 주소/포트와 봇 계정(nick) 준비
 - SSL/TLS 서버면 `ssl: true`와 `port: 6697` 사용 (`tls` 키도 호환)
-- SASL 사용 시 `sasl.enabled: true`, `sasl.mechanism: PLAIN`, `sasl.username/password` 설정
+- SASL 사용 시 `sasl.enabled: true`, `sasl.mechanism: PLAIN`, `sasl.username`과 `sasl.passwordKey` 설정
 - 응답할 채널 목록을 `channels`에 설정
 
 ## 7) 실행
@@ -219,7 +222,31 @@ docker run --rm \
 
 차트 경로: `helm/bot`
 
-Kubernetes에서는 Secret과 PVC를 함께 사용합니다.
+차트는 `config.models`, `config.webSearch`, `config.imageGeneration`, `config.imageGenerationModel`과
+`config.services`를 ConfigMap의 `services.json`에 기록합니다. 예를 들어 아래 values를 적용하면
+모든 서비스가 같은 대화 모델과 웹 검색 설정을 사용하고, Slack에서만 웹 검색을 끕니다.
+
+```yaml
+config:
+  models:
+    - provider: codex
+      name: gpt-5.3-codex
+  webSearch: true
+  servicesExistingSecret: chat-credentials
+  services:
+    slack:
+      - name: main
+        botTokenKey: SLACK_MAIN_BOT_TOKEN
+        appTokenKey: SLACK_MAIN_APP_TOKEN
+        webSearch: false
+```
+
+`chat-credentials` Secret에는 `SLACK_MAIN_BOT_TOKEN`, `SLACK_MAIN_APP_TOKEN`을 키로, 실제 토큰을 값으로 저장합니다. Pod에 환경변수를 주입할 때 차트가 접두사를 붙입니다.
+차트가 Secret을 생성하도록 하려면 같은 키와 문자열 값을 `config.serviceCredentials`에 지정합니다.
+기존 배포를 업그레이드할 때는 Secret에 있던 `services.json`에서 일반 설정을 values로 옮기고
+토큰과 비밀번호를 개별 Secret 키로 분리합니다. 외부에서 관리하는 Secret의 값을 바꾼 뒤에는 Pod를 재시작합니다.
+
+AI 공급자 인증은 다음과 같이 관리합니다.
 
 - Secret: 인증 파일이 없는 최초 pod에 access/refresh token 쌍을 제공하는 seed
 - PVC의 `/app/data/codex-auth.json`: refresh 후 계속 갱신되는 최신 인증 번들
@@ -247,14 +274,14 @@ kubectl -n <namespace> create secret generic <auth-secret> \
   --from-env-file=<protected-auth-env-file> \
   --dry-run=client -o yaml | kubectl apply -f -
 
-helm upgrade --install bot ./helm/bot \
+helm upgrade --install bot ./helm/bot -f <values-file> \
   --set image.repository=your-repo/slack-openai-bot \
   --set image.tag=latest \
   --set-string auth.existingSecret=<auth-secret>
 ```
 
 운영 환경에서는 가능하면 외부 secret manager/operator로 `<auth-secret>`을 관리하세요.
-서비스 설정도 `config.servicesExistingSecret`으로 별도 Secret을 참조할 수 있습니다.
+서비스 자격 증명을 담는 Secret도 같은 방식으로 관리할 수 있습니다.
 
 ### 이전 refresh-token 형식에서 업그레이드
 

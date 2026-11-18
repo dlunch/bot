@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import url from "node:url";
-import { getAiConfig, parseReasoningEffort } from "./ai.js";
+import { getAiConfig } from "./ai.js";
+import { resolveServiceSettings } from "./service-config.js";
 import { initializeCodexAuth } from "./codex-auth.js";
 import { startSlackBot } from "./connectors/slack.js";
 import { startDiscordBot } from "./connectors/discord.js";
@@ -21,71 +22,33 @@ const maxContextBytes = parseMaxContextBytes(process.env.MAX_CONTEXT_BYTES);
 const slackStreamUpdateMs = Number(process.env.SLACK_STREAM_UPDATE_MS || 800);
 const discordStreamUpdateMs = Number(process.env.DISCORD_STREAM_UPDATE_MS || 800);
 
+function readCredential(entry, field) {
+  const ref = `${field}Key`;
+  if (Object.hasOwn(entry, field)) throw new Error(`Use ${ref} to reference a credential`);
+  const key = entry[ref];
+  if (key === undefined) return undefined;
+  const value = typeof key === "string" && process.env[`BOT_CREDENTIAL_${key}`];
+  if (!value) throw new Error(`Missing service credential for ${ref}`);
+  return value;
+}
+
 export async function loadServicesConfig(filePath = defaultServicesFile) {
   const content = await fs.readFile(filePath, "utf8");
   const parsed = JSON.parse(content);
-  const normalizeOptionalString = (value) => {
-    if (typeof value !== "string") {
-      return undefined;
-    }
-
-    const trimmed = value.trim();
-    return trimmed ? trimmed : undefined;
-  };
-
-  const providers = parsed.providers || {};
-
-  const normalizeModels = (entry) => {
-    if (Array.isArray(entry.models) && entry.models.length > 0) {
-      return entry.models.map((m) => String(m).trim()).filter(Boolean);
-    }
-    if (typeof entry.model === "string" && entry.model.trim()) {
-      return [entry.model.trim()];
-    }
-    return [];
-  };
-
-  // Per architecture §5.11 / L-1: strict `=== true` so that truthy non-boolean
-  // values (e.g. the string "true", or 1) do NOT opt into image generation.
-  // This is also why we don't reuse `Boolean(...)` like `webSearch` does.
-  const parseImageGeneration = (entry) => entry?.imageGeneration === true;
-
   const slack = (parsed.slack || []).map((entry) => ({
     name: entry.name || "slack",
-    botToken: entry.botToken,
-    appToken: entry.appToken,
-    models: normalizeModels(entry),
-    providers,
-    reasoningEffort: parseReasoningEffort(entry.reasoningEffort),
-    webSearch: Boolean(entry.webSearch),
-    imageGeneration: parseImageGeneration(entry),
-    imageGenerationModel: normalizeOptionalString(entry.imageGenerationModel),
-    systemPrompt: normalizeOptionalString(entry.systemPrompt)
+    botToken: readCredential(entry, "botToken"),
+    appToken: readCredential(entry, "appToken"),
+    ...resolveServiceSettings(parsed, entry)
   }));
 
   const discord = (parsed.discord || []).map((entry) => ({
     name: entry.name || "discord",
-    botToken: entry.botToken,
-    models: normalizeModels(entry),
-    providers,
-    reasoningEffort: parseReasoningEffort(entry.reasoningEffort),
-    webSearch: Boolean(entry.webSearch),
-    imageGeneration: parseImageGeneration(entry),
-    imageGenerationModel: normalizeOptionalString(entry.imageGenerationModel),
-    systemPrompt: normalizeOptionalString(entry.systemPrompt)
+    botToken: readCredential(entry, "botToken"),
+    ...resolveServiceSettings(parsed, entry)
   }));
 
-  const cli = parsed.cli
-    ? {
-        models: normalizeModels(parsed.cli),
-        providers,
-        reasoningEffort: parseReasoningEffort(parsed.cli.reasoningEffort),
-        webSearch: Boolean(parsed.cli.webSearch),
-        imageGeneration: parseImageGeneration(parsed.cli),
-        imageGenerationModel: normalizeOptionalString(parsed.cli.imageGenerationModel),
-        systemPrompt: normalizeOptionalString(parsed.cli.systemPrompt)
-      }
-    : null;
+  const cli = parsed.cli ? resolveServiceSettings(parsed, parsed.cli) : null;
 
   const irc = (parsed.irc || []).map((entry) => ({
     name: entry.name || "irc",
@@ -96,7 +59,7 @@ export async function loadServicesConfig(filePath = defaultServicesFile) {
     nick: typeof entry.nick === "string" ? entry.nick.trim() : entry.nick,
     username: typeof entry.username === "string" ? entry.username.trim() : entry.username,
     realname: typeof entry.realname === "string" ? entry.realname.trim() : entry.realname,
-    password: entry.password,
+    password: readCredential(entry, "password"),
     channels: Array.isArray(entry.channels)
       ? entry.channels.map((channel) => String(channel).trim()).filter(Boolean)
       : [],
@@ -109,18 +72,10 @@ export async function loadServicesConfig(filePath = defaultServicesFile) {
               : "PLAIN",
           username:
             typeof entry.sasl.username === "string" ? entry.sasl.username.trim() : entry.sasl.username,
-          password: entry.sasl.password
+          password: readCredential(entry.sasl, "password")
         }
       : null,
-    models: normalizeModels(entry),
-    providers,
-    reasoningEffort: parseReasoningEffort(entry.reasoningEffort),
-    webSearch: Boolean(entry.webSearch),
-    // IRC normalizes the field for config-shape consistency but the IRC
-    // connector never forwards it to `createAiResponse` — it is an inert
-    // field (see architecture.md §4 and PRD F5).
-    imageGeneration: parseImageGeneration(entry),
-    systemPrompt: normalizeOptionalString(entry.systemPrompt),
+    ...resolveServiceSettings(parsed, entry),
     maxMessageLength: entry.maxMessageLength,
     connectTimeoutMs: entry.connectTimeoutMs
   }));
@@ -132,19 +87,11 @@ function assertSlackConfig(config) {
   if (!config.botToken || !config.appToken) {
     throw new Error(`slack config missing tokens for name=${config.name}`);
   }
-
-  if (!config.models?.length) {
-    throw new Error(`slack config model/models is required for name=${config.name}`);
-  }
 }
 
 function assertDiscordConfig(config) {
   if (!config.botToken) {
     throw new Error(`discord config missing botToken for name=${config.name}`);
-  }
-
-  if (!config.models?.length) {
-    throw new Error(`discord config model/models is required for name=${config.name}`);
   }
 }
 
@@ -159,10 +106,6 @@ function assertIrcConfig(config) {
 
   if (!Array.isArray(config.channels) || !config.channels.length) {
     throw new Error(`irc config channels is required for name=${config.name}`);
-  }
-
-  if (!config.models?.length) {
-    throw new Error(`irc config model/models is required for name=${config.name}`);
   }
 
   const saslEnabled =

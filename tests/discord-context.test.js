@@ -822,8 +822,7 @@ test("carries Discord past and current images through to their marked Anthropic 
 
   const context = await buildDiscordContext(current, "bot", 20_000);
   await createAiResponse(context, {
-    model: "claude-test",
-    providers: { anthropic: { models: ["claude-test"] } },
+    models: [{ provider: "anthropic", name: "claude-test" }],
     emptyRetryCount: 0
   });
 

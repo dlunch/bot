@@ -62,8 +62,7 @@ for (const secure of [false, true]) {
       channels: ["#test"],
       password: "server-password",
       sasl: secure ? { enabled: true, username: "account", password: "password" } : undefined,
-      models: ["test-model"],
-      providers: { anthropic: { models: ["test-model"] } },
+      models: [{ provider: "anthropic", name: "test-model" }],
       connectTimeoutMs: 50
     }, { maxContextBytes: 200_000 });
     let started = false;

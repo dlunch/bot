@@ -11,6 +11,8 @@ import { __testing__ as codexAuthTesting } from "../src/codex-auth.js";
 
 const projectRoot = path.resolve(import.meta.dirname, "..");
 const originalEnv = {
+  BOT_CREDENTIAL_TEST_SLACK_BOT_TOKEN: process.env.BOT_CREDENTIAL_TEST_SLACK_BOT_TOKEN,
+  BOT_CREDENTIAL_TEST_SLACK_APP_TOKEN: process.env.BOT_CREDENTIAL_TEST_SLACK_APP_TOKEN,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
   CODEX_ACCESS_TOKEN: process.env.CODEX_ACCESS_TOKEN,
   CODEX_AUTH_FILE: process.env.CODEX_AUTH_FILE,
@@ -66,9 +68,11 @@ test("CLI defaults to ~/.codex/auth.json regardless of an inherited server path"
   const inheritedServerAuthFile = path.join(directory, "server-auth.json");
   const access = jwt(Date.now() + 60_000);
   const refresh = "CLI-REFRESH-SEED";
+  await fs.mkdir(path.join(directory, "config"));
+  await fs.copyFile(path.join(projectRoot, "config/services.example.json"), path.join(directory, "config/services.json"));
   const script = [
     'import fs from "node:fs/promises";',
-    'import { main } from "./src/cli.js";',
+    `import { main } from ${JSON.stringify(new URL("../src/cli.js", import.meta.url).href)};`,
     "await main({ authFile: process.env.TEST_CODEX_AUTH_FILE, createInterface: () => ({",
     "  async question() {",
     '    await fs.access(process.env.CODEX_AUTH_FILE);',
@@ -78,7 +82,7 @@ test("CLI defaults to ~/.codex/auth.json regardless of an inherited server path"
     "}) });"
   ].join("\n");
   const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
-    cwd: projectRoot,
+    cwd: directory,
     env: isolatedEnvironment({
       CODEX_AUTH_FILE: inheritedServerAuthFile,
       CODEX_ACCESS_TOKEN: access,
@@ -105,7 +109,8 @@ test("server persists the environment seed before starting a connector", async (
   await fs.writeFile(
     servicesFile,
     JSON.stringify({
-      slack: [{ name: "test", botToken: "bot", appToken: "app", model: "model" }]
+      models: [{ provider: "codex", name: "model" }],
+      slack: [{ name: "test", botTokenKey: "TEST_SLACK_BOT_TOKEN", appTokenKey: "TEST_SLACK_APP_TOKEN" }]
     })
   );
   process.env.CODEX_AUTH_FILE = authFile;
@@ -114,10 +119,14 @@ test("server persists the environment seed before starting a connector", async (
 
   const sigintListeners = process.listenerCount("SIGINT");
   const sigtermListeners = process.listenerCount("SIGTERM");
+  process.env.BOT_CREDENTIAL_TEST_SLACK_BOT_TOKEN = "bot";
+  process.env.BOT_CREDENTIAL_TEST_SLACK_APP_TOKEN = "app";
   let started = false;
   await startServices({
     servicesFile,
-    startSlackBot: async () => {
+    startSlackBot: async (config) => {
+      assert.equal(config.botToken, "bot");
+      assert.equal(config.appToken, "app");
       const document = JSON.parse(await fs.readFile(authFile, "utf8"));
       assert.equal(document.tokens.access_token, access);
       assert.equal(document.tokens.refresh_token, refresh);
@@ -141,16 +150,13 @@ test("server starts an Anthropic-only connector without Codex credentials", asyn
   await fs.writeFile(
     servicesFile,
     JSON.stringify({
-      slack: [{
-        name: "test",
-        botToken: "bot",
-        appToken: "app",
-        models: ["claude-test"],
-        providers: { "claude-test": "anthropic" }
-      }]
+      models: [{ provider: "anthropic", name: "claude-test" }],
+      slack: [{ name: "test", botTokenKey: "TEST_SLACK_BOT_TOKEN", appTokenKey: "TEST_SLACK_APP_TOKEN" }]
     })
   );
 
+  process.env.BOT_CREDENTIAL_TEST_SLACK_BOT_TOKEN = "bot";
+  process.env.BOT_CREDENTIAL_TEST_SLACK_APP_TOKEN = "app";
   let started = false;
   await startServices({
     servicesFile,

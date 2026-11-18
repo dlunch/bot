@@ -1147,7 +1147,7 @@ test("(G) createAiResponse: text-only streaming returns the text string (backwar
   try {
     const result = await createAiResponse(
       [{ role: "user", content: "hi" }],
-      { model: "gpt-5", emptyRetryCount: 0 }
+      { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 }
     );
     assert.equal(typeof result, "string");
     assert.equal(result, "hello from model");
@@ -1167,7 +1167,7 @@ test("createAiResponse forwards explicit reasoning effort and omits reasoning wh
 
   for (const effort of [undefined, "none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
     assert.equal(await createAiResponse([{ role: "user", content: "hello" }], {
-      model: "gpt-test",
+      models: [{ provider: "codex", name: "gpt-test" }],
       reasoningEffort: effort
     }), "answer");
     const body = JSON.parse(fetchMock.calls.at(-1).init.body);
@@ -1197,7 +1197,7 @@ test("(I) createAiResponse: empty text AND no images triggers emptyRetryCount re
     const result = await createAiResponse(
       [{ role: "user", content: "nothing" }],
       {
-        model: "gpt-5",
+        models: [{ provider: "codex", name: "gpt-5" }],
         emptyRetryCount: retries
       }
     );
@@ -1215,12 +1215,9 @@ test("(I) createAiResponse: empty text AND no images triggers emptyRetryCount re
   }
 });
 
-test("(J) createAiResponse: anthropic + imageGeneration=true warns once, ignores onImage, returns text", async () => {
-  // Covers §9.1 B1 case 12: when a model resolves to the anthropic provider
-  // and imageGeneration=true is requested, createAiResponse must:
-  //   (a) emit exactly one warn per model: "[ai] imageGeneration ignored for anthropic ..."
-  //   (b) NOT invoke the user's onImage callback (no image path on Anthropic)
-  //   (c) preserve existing text-streaming behavior (return the streamed text)
+test("a rate-limited Codex model falls back to Anthropic, which skips image generation", async (t) => {
+  const auth = installCodexAuth();
+  t.after(() => auth.restore());
   const prevKey = process.env.ANTHROPIC_API_KEY;
   process.env.ANTHROPIC_API_KEY = "stub-anthropic-key";
 
@@ -1236,6 +1233,7 @@ test("(J) createAiResponse: anthropic + imageGeneration=true warns once, ignores
     })}\n\n`;
 
   const fetchMock = installFetchMock(async (url, init) => {
+    if (url.includes("codex/responses")) return new Response(null, { status: 429 });
     if (url.includes("api.anthropic.com")) {
       assert.equal(Object.hasOwn(JSON.parse(init.body), "reasoning"), false);
       return fakeOkResponseWithStream(anthropicSse, "message_stop");
@@ -1252,8 +1250,10 @@ test("(J) createAiResponse: anthropic + imageGeneration=true warns once, ignores
     const result = await createAiResponse(
       [{ role: "user", content: "hi" }],
       {
-        model: "claude-sonnet-4-5",
-        providers: { anthropic: { models: ["claude-sonnet-4-5"] } },
+        models: [
+          { provider: "codex", name: "gpt-test" },
+          { provider: "anthropic", name: "claude-sonnet-4-5" }
+        ],
         reasoningEffort: "high",
         imageGeneration: true,
         onImage: (...args) => onImageCalls.push(args),
@@ -1261,6 +1261,7 @@ test("(J) createAiResponse: anthropic + imageGeneration=true warns once, ignores
       }
     );
     assert.equal(result, "hello world", "Anthropic text must stream through");
+    assert.deepEqual(fetchMock.calls.map(({ init }) => JSON.parse(init.body).model), ["gpt-test", "claude-sonnet-4-5"]);
     assert.equal(onImageCalls.length, 0, "onImage must not fire on anthropic path");
 
     const ignoredMsgs = warnCalls
@@ -1355,7 +1356,7 @@ for (const [format, buffer, gif, prefix, interrupted = false, imageGenerationMod
     });
     t.after(() => mock.restore());
     const result = await createAiResponse([{ role: "user", content: "Draw a ball" }], {
-      model: "gpt-test", imageGeneration: true, emptyRetryCount: 2,
+      models: [{ provider: "codex", name: "gpt-test" }], imageGeneration: true, emptyRetryCount: 2,
       imageGenerationModel,
       onImage: (buffer, meta) => images.push({ buffer, ...meta }),
       onImageEvent: (event) => events.push(event)
@@ -1398,7 +1399,7 @@ test("Codex edits recent attachments and then the generated still image", async 
     { role: "user", content: [{ type: "input_image", image_url: urls[0] }] },
     { role: "assistant", content: "Old image" },
     { role: "user", content: [{ type: "input_text", text: "Combine these" }, ...urls.slice(1).map((image_url) => ({ type: "input_image", image_url }))] }
-  ], { model: "gpt-test", imageGeneration: true, imageGenerationModel: "custom-edit-model", onImage: (buffer, meta) => seen.push(meta.format) });
+  ], { models: [{ provider: "codex", name: "gpt-test" }], imageGeneration: true, imageGenerationModel: "custom-edit-model", onImage: (buffer, meta) => seen.push(meta.format) });
   assert.equal(result, "Edited twice.");
   assert.deepEqual(edits.map((edit) => edit.model), ["custom-edit-model", "custom-edit-model"]);
   assert.deepEqual(edits[0].images, urls.slice(1).map((image_url) => ({ image_url })));
@@ -1451,7 +1452,7 @@ test("Codex image errors return tool results without restarting image generation
       });
       t.after(() => mock.restore());
       const result = createAiResponse([{ role: "user", content: scenario.context ?? "Draw" }], {
-        model: "gpt-test", imageGeneration: true,
+        models: [{ provider: "codex", name: "gpt-test" }], imageGeneration: true,
         onImage: () => { if (scenario.throwOnImage) throw new Error("delivery failed"); else assert.fail("Unexpected delivery"); }
       });
       if (scenario.followupFailure) await assert.rejects(result, /fetch failed/);

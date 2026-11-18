@@ -1,4 +1,5 @@
 node_modules
+config/services.json
 npm-debug.log
 *.log
 .git

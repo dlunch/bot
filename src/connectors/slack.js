@@ -400,6 +400,7 @@ export async function buildSlackContext(client, event, options) {
 
 export async function startSlackBot(config, options) {
   const { maxContextBytes, slackStreamUpdateMs } = options;
+  const modelList = config.models.map(({ name }) => name).join(", ");
   const receiver = new SocketModeReceiver({
     appToken: config.appToken
   });
@@ -682,7 +683,6 @@ export async function startSlackBot(config, options) {
 
       const rawAnswer = await createAiResponse(context, {
         models: config.models,
-        providers: config.providers,
         reasoningEffort: config.reasoningEffort,
         webSearch: config.webSearch,
         systemPrompt: config.systemPrompt,
@@ -781,7 +781,6 @@ export async function startSlackBot(config, options) {
       }
 
       if (!rawAnswer && !streamedText.trim() && collectedImages.length === 0 && collectedFiles.length === 0) {
-        const modelList = (config.models || []).join(", ") || "(none)";
         console.error(
           `[slack][${source}] empty response after retries models=${modelList}`
         );
@@ -1058,7 +1057,7 @@ export async function startSlackBot(config, options) {
   botUserId = auth.user_id || null;
   await app.start();
   console.log(
-    `[slack] started name=${config.name} bot_user=${botUserId} models=${(config.models || []).join(",")} web_search=${config.webSearch} system_prompt=${config.systemPrompt ? "service" : "default"}`
+    `[slack] started name=${config.name} bot_user=${botUserId} models=${modelList} web_search=${config.webSearch} system_prompt=${config.systemPrompt ? "service" : "default"}`
   );
 
   return {

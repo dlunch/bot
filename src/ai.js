@@ -182,16 +182,6 @@ function createAttachFileHandler(onFile) {
   };
 }
 
-export function parseReasoningEffort(value) {
-  if (value === undefined) return undefined;
-  const effort = typeof value === "string" ? value.trim() : value;
-  const allowed = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-  if (!allowed.includes(effort)) {
-    throw new Error(`reasoningEffort must be one of: ${allowed.join(", ")}`);
-  }
-  return effort;
-}
-
 function readOptionalEnv(name) {
   if (typeof process.env[name] !== "string") {
     return undefined;
@@ -663,20 +653,6 @@ class RateLimitError extends Error {
   }
 }
 
-function resolveProvider(model, providers) {
-  if (!providers || typeof providers !== "object") {
-    return "codex";
-  }
-
-  for (const [name, config] of Object.entries(providers)) {
-    if (Array.isArray(config?.models) && config.models.includes(model)) {
-      return name;
-    }
-  }
-
-  return "codex";
-}
-
 async function callCodex(model, context, systemPrompt, webSearch, onDelta, options = {}) {
   const imageGeneration = options?.imageGeneration === true;
   const onImage = typeof options?.onImage === "function" ? options.onImage : undefined;
@@ -1000,7 +976,7 @@ async function callAnthropic(model, context, systemPrompt, onDelta, options = {}
 }
 
 export async function createAiResponse(context, options = {}) {
-  const { onDelta, webSearch, providers } = options;
+  const { onDelta, webSearch, models } = options;
   const imageGeneration = options.imageGeneration === true;
   const userOnImage = typeof options.onImage === "function" ? options.onImage : undefined;
   const userOnImageEvent =
@@ -1008,17 +984,6 @@ export async function createAiResponse(context, options = {}) {
   const userOnFile = typeof options.onFile === "function" ? options.onFile : undefined;
   const userOnFileEvent =
     typeof options.onFileEvent === "function" ? options.onFileEvent : undefined;
-
-  const models =
-    Array.isArray(options.models) && options.models.length > 0
-      ? options.models
-      : typeof options.model === "string" && options.model.trim()
-        ? [options.model.trim()]
-        : [];
-
-  if (!models.length) {
-    throw new Error("at least one model is required for createAiResponse");
-  }
 
   const resolvedSystemPrompt =
     typeof options.systemPrompt === "string" && options.systemPrompt.trim()
@@ -1093,8 +1058,7 @@ export async function createAiResponse(context, options = {}) {
     ? Math.max(0, Number(options.transientRetryCount))
     : 2;
 
-  for (const model of models) {
-    const provider = resolveProvider(model, providers);
+  for (const [index, { provider, name: model }] of models.entries()) {
     let movedToNextModel = false;
 
     if (imageGeneration && provider === "anthropic") {
@@ -1138,7 +1102,7 @@ export async function createAiResponse(context, options = {}) {
         // Retrying after output starts would mix two answers or repeat tools.
         // Let connectors preserve the partial text and report the failure.
         if (textStarted || imageCount > 0 || fileCount > 0 || imageActivity) throw error;
-        if (error instanceof RateLimitError && models.indexOf(model) < models.length - 1) {
+        if (error instanceof RateLimitError && index < models.length - 1) {
           console.warn(`[ai] ${error.message}, falling back to next model`);
           movedToNextModel = true;
           break;

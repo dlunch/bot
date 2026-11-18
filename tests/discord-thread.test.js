@@ -51,8 +51,7 @@ async function startDiscordHarness(
     {
       name: "thread-test",
       botToken: "test-token",
-      models: ["test-model"],
-      providers: { anthropic: { models: ["test-model"] } },
+      models: [{ provider: "anthropic", name: "test-model" }],
       webSearch: false,
       systemPrompt: "test",
       imageGeneration: false,
@@ -208,7 +207,7 @@ for (const provider of ["codex", "anthropic"]) {
         }));
       }
       return new Response(wire);
-    }, { providers: { [provider]: { models: ["test-model"] } } }, 60_000);
+    }, { models: [{ provider, name: "test-model" }] }, 60_000);
     const head = "\n\n\n" + "a".repeat(1997) + "끝";
     const complete = head + "나요";
     const delta = (text) => provider === "codex"
@@ -534,7 +533,7 @@ test("applies thread and channel reply policy to image progress, placeholder, an
         { type: "response.output_item.done", item }
       ], "response.completed");
     },
-    { models: ["image-model"], providers: {}, imageGeneration: true, imageGenerationModel: "custom-image-model" }
+    { models: [{ provider: "codex", name: "image-model" }], imageGeneration: true, imageGenerationModel: "custom-image-model" }
   );
 
   const thread = createDiscordMessage();

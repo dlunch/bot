@@ -446,6 +446,7 @@ export async function buildDiscordContext(message, botUserId, maxContextBytes) {
 
 export async function startDiscordBot(config, options) {
   const { maxContextBytes, discordStreamUpdateMs } = options;
+  const modelList = config.models.map(({ name }) => name).join(", ");
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -721,7 +722,6 @@ export async function startDiscordBot(config, options) {
 
       const rawAnswer = await createAiResponse(context, {
         models: config.models,
-        providers: config.providers,
         reasoningEffort: config.reasoningEffort,
         webSearch: config.webSearch,
         systemPrompt: config.systemPrompt,
@@ -815,7 +815,6 @@ export async function startDiscordBot(config, options) {
       }
 
       if (!rawAnswer && !streamedText.trim() && collectedImages.length === 0 && collectedFiles.length === 0) {
-        const modelList = (config.models || []).join(", ") || "(none)";
         console.error(
           `[discord][message] empty response after retries models=${modelList}`
         );
@@ -957,7 +956,7 @@ export async function startDiscordBot(config, options) {
 
   await client.login(config.botToken);
   console.log(
-    `[discord] started name=${config.name} bot_user=${client.user?.id} models=${(config.models || []).join(",")} web_search=${config.webSearch} system_prompt=${config.systemPrompt ? "service" : "default"}`
+    `[discord] started name=${config.name} bot_user=${client.user?.id} models=${modelList} web_search=${config.webSearch} system_prompt=${config.systemPrompt ? "service" : "default"}`
   );
 
   return {

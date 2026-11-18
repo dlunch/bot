@@ -1,0 +1,16 @@
+{{- $services := .Values.config.services }}
+{{- range $entry := concat (default list $services.slack) (default list $services.discord) (default list $services.irc) (list $services.cli) }}
+{{- if and $entry (or (hasKey $entry "botToken") (hasKey $entry "appToken") (hasKey $entry "password") (hasKey ($entry.sasl | default dict) "password")) }}
+{{- fail "config.services is public: replace inline tokens and passwords with botTokenKey, appTokenKey or passwordKey references" }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bot.fullname" . }}-services
+  labels:
+    {{- include "bot.labels" . | nindent 4 }}
+data:
+  services.json: |
+    {{- $defaults := pick .Values.config "models" "webSearch" "imageGeneration" "imageGenerationModel" }}
+    {{- merge $defaults (pick $services "slack" "discord" "irc" "cli") | mustToJson | nindent 4 }}

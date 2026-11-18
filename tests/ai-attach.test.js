@@ -372,7 +372,7 @@ test("Codex follow-up failure propagates without retrying or falling back after 
     const files = [];
     await assert.rejects(createAiResponse(
       [{ role: "user", content: "go" }],
-      { models: ["gpt-5", "gpt-fallback"], onFile: (f) => files.push(f) }
+      { models: [{ provider: "codex", name: "gpt-5" }, { provider: "codex", name: "gpt-fallback" }], onFile: (f) => files.push(f) }
     ), /rate limited/);
     assert.equal(calls, 2, "must not restart generation after delivering output");
     assert.equal(files.length, 1, "file from round 1 stays delivered");
@@ -772,7 +772,7 @@ test("createAiResponse uses structural delimiters without altering matching user
     })
   );
   try {
-    await createAiResponse(context, { model: "gpt-5", emptyRetryCount: 0 });
+    await createAiResponse(context, { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 });
   } finally {
     codexFetch.restore();
     authStub.restore();
@@ -805,8 +805,7 @@ test("createAiResponse uses structural delimiters without altering matching user
   );
   try {
     await createAiResponse(context, {
-      model: "claude-sonnet-4-5",
-      providers: { anthropic: { models: ["claude-sonnet-4-5"] } },
+      models: [{ provider: "anthropic", name: "claude-sonnet-4-5" }],
       emptyRetryCount: 0
     });
   } finally {
@@ -853,8 +852,8 @@ test("later Codex and Anthropic requests preserve the prior conversation payload
     })
   );
   try {
-    await createAiResponse(earlierContext, { model: "gpt-5", emptyRetryCount: 0 });
-    await createAiResponse(laterContext, { model: "gpt-5", emptyRetryCount: 0 });
+    await createAiResponse(earlierContext, { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 });
+    await createAiResponse(laterContext, { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 });
   } finally {
     codexFetch.restore();
     authStub.restore();
@@ -879,8 +878,7 @@ test("later Codex and Anthropic requests preserve the prior conversation payload
   );
   try {
     const options = {
-      model: "claude-sonnet-4-5",
-      providers: { anthropic: { models: ["claude-sonnet-4-5"] } },
+      models: [{ provider: "anthropic", name: "claude-sonnet-4-5" }],
       emptyRetryCount: 0
     };
     await createAiResponse(earlierContext, options);
@@ -1180,8 +1178,7 @@ test("Anthropic follow-up EOF reports failure without retrying after file output
     await assert.rejects(createAiResponse(
       [{ role: "user", content: "go" }],
       {
-        models: ["claude-sonnet-4-5"],
-        providers: { anthropic: { models: ["claude-sonnet-4-5"] } },
+        models: [{ provider: "anthropic", name: "claude-sonnet-4-5" }],
         onFile: (f) => files.push(f)
       }
     ), /stream ended before message_stop/);
@@ -1313,7 +1310,7 @@ test("B4 createAiResponse: onFile appends attach_file guidance to the system pro
 
   try {
     await createAiResponse([{ role: "user", content: "hi" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       systemPrompt: "base prompt",
       emptyRetryCount: 0,
       onFile: () => {}
@@ -1398,7 +1395,7 @@ test("B4 createAiResponse: codex announces attach_file at output_item.added once
   try {
     const events = [];
     await createAiResponse([{ role: "user", content: "file" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       emptyRetryCount: 0,
       onFile: () => {},
       onFileEvent: (event) => events.push(event)
@@ -1428,8 +1425,7 @@ test("B4 createAiResponse: anthropic announces attach_file at content_block_star
   try {
     const events = [];
     await createAiResponse([{ role: "user", content: "file" }], {
-      model: "claude-sonnet-4-5",
-      providers: { anthropic: { models: ["claude-sonnet-4-5"] } },
+      models: [{ provider: "anthropic", name: "claude-sonnet-4-5" }],
       emptyRetryCount: 0,
       onFile: () => {},
       onFileEvent: (event) => events.push(event)
@@ -1464,7 +1460,7 @@ test("B4 createAiResponse: file event firstEventInAttempt resets on empty retry"
   try {
     const events = [];
     await createAiResponse([{ role: "user", content: "file" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       emptyRetryCount: 1,
       onFile: () => {},
       onFileEvent: (event) => events.push(event)
@@ -1504,7 +1500,7 @@ test("B4 createAiResponse: multiple file calls in one attempt mark only the firs
   try {
     const events = [];
     await createAiResponse([{ role: "user", content: "two files" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       emptyRetryCount: 0,
       onFile: () => {},
       onFileEvent: (event) => events.push(event)
@@ -1529,7 +1525,7 @@ test("B4 createAiResponse: without onFile appends only conversation boundary gui
 
   try {
     await createAiResponse([{ role: "user", content: "hi" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       systemPrompt: "base prompt",
       emptyRetryCount: 0
     });
@@ -1557,7 +1553,7 @@ test("createAiResponse appends boundary guidance to the default prompt exactly o
 
   try {
     await createAiResponse([{ role: "user", content: "hi" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       emptyRetryCount: 0
     });
     assert.ok(
@@ -1605,7 +1601,7 @@ test("B4 createAiResponse: file-only response returns '' without empty-retry (fi
   try {
     const files = [];
     const result = await createAiResponse([{ role: "user", content: "file please" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       emptyRetryCount: 2,
       onFile: (f) => files.push(f)
     });
@@ -1634,7 +1630,7 @@ test("B4 createAiResponse: codex end-to-end tool chain (file collected + follow-
   try {
     const files = [];
     const result = await createAiResponse([{ role: "user", content: "write a script" }], {
-      model: "gpt-5",
+      models: [{ provider: "codex", name: "gpt-5" }],
       emptyRetryCount: 0,
       onFile: (f) => files.push(f)
     });
@@ -1658,7 +1654,7 @@ test("B4 createAiResponse: codex end-to-end tool chain (file collected + follow-
   }
 });
 
-test("B4 createAiResponse: anthropic end-to-end tool chain via providers config", async () => {
+test("createAiResponse delivers files through the configured Anthropic model", async () => {
   const keyStub = installAnthropicKey();
   const bodies = [];
   const fetchMock = installFetchMock(
@@ -1675,8 +1671,7 @@ test("B4 createAiResponse: anthropic end-to-end tool chain via providers config"
   try {
     const files = [];
     const result = await createAiResponse([{ role: "user", content: "write a script" }], {
-      model: "claude-sonnet-4-5",
-      providers: { anthropic: { models: ["claude-sonnet-4-5"] } },
+      models: [{ provider: "anthropic", name: "claude-sonnet-4-5" }],
       systemPrompt: "base prompt",
       emptyRetryCount: 0,
       onFile: (f) => files.push(f)

@@ -4,51 +4,24 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import url from "node:url";
 import { stdin as input, stdout as output } from "node:process";
-import { createAiResponse, parseReasoningEffort } from "./ai.js";
+import { createAiResponse } from "./ai.js";
+import { resolveServiceSettings } from "./service-config.js";
 import { initializeCodexAuth } from "./codex-auth.js";
 
 const servicesFile = path.join(process.cwd(), "config", "services.json");
 export const defaultCliCodexAuthFile = path.join(os.homedir(), ".codex", "auth.json");
 
-function normalizeModels(entry) {
-  if (Array.isArray(entry?.models) && entry.models.length > 0) {
-    return entry.models.map((m) => String(m).trim()).filter(Boolean);
-  }
-  if (typeof entry?.model === "string" && entry.model.trim()) {
-    return [entry.model.trim()];
-  }
-  return [];
-}
-
-export async function loadCliConfig() {
-  const content = await fs.readFile(servicesFile, "utf8");
+export async function loadCliConfig(filePath) {
+  const content = await fs.readFile(filePath, "utf8");
   const parsed = JSON.parse(content);
-  const providers = parsed.providers || {};
   const cliSection = parsed.cli;
 
   if (!cliSection || typeof cliSection !== "object") {
     throw new Error("config.cli section is required in config/services.json");
   }
 
-  const models = normalizeModels(cliSection);
-  if (!models.length) {
-    throw new Error("config.cli.model(s) is required");
-  }
-
   return {
-    models,
-    providers,
-    reasoningEffort: parseReasoningEffort(cliSection.reasoningEffort),
-    systemPrompt:
-      typeof cliSection.systemPrompt === "string" && cliSection.systemPrompt.trim()
-        ? cliSection.systemPrompt.trim()
-        : undefined,
-    webSearch: Boolean(cliSection.webSearch),
-    imageGeneration: cliSection.imageGeneration === true,
-    imageGenerationModel:
-      typeof cliSection.imageGenerationModel === "string"
-        ? cliSection.imageGenerationModel.trim() || undefined
-        : undefined,
+    ...resolveServiceSettings(parsed, cliSection),
     name: cliSection.name || "cli"
   };
 }
@@ -132,13 +105,13 @@ export async function main({
 } = {}) {
   process.env.CODEX_AUTH_FILE = authFile;
   const codexAuth = await initializeCodexAuth();
-  const cliConfig = await loadCliConfig();
+  const cliConfig = await loadCliConfig(servicesFile);
 
   const rl = createInterface({ input, output });
   const history = [];
 
   console.log("[cli] chat test interface");
-  console.log(`[cli] models=${cliConfig.models.join(",")}`);
+  console.log(`[cli] models=${cliConfig.models.map(({ name }) => name).join(",")}`);
   console.log(`[cli] name=${cliConfig.name}`);
   console.log(`[cli] auth_source=${codexAuth.source} configured=${codexAuth.configured}`);
   console.log(`[cli] system_prompt=${cliConfig.systemPrompt ? "service" : "default"}`);
@@ -172,7 +145,6 @@ export async function main({
       const answer =
         (await createAiResponse(history, {
           models: cliConfig.models,
-          providers: cliConfig.providers,
           reasoningEffort: cliConfig.reasoningEffort,
           systemPrompt: cliConfig.systemPrompt,
           webSearch: cliConfig.webSearch,

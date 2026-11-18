@@ -108,13 +108,60 @@ test("Helm references optional Codex keys from an existing Secret", {
 }, () => {
   const result = render(
     "--set-string",
-    "auth.existingSecret=shared-auth"
+    "auth.existingSecret=shared-auth",
+    "--set-string",
+    "config.servicesExistingSecret=chat-credentials"
   );
 
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /Source: bot\/templates\/auth-secret\.yaml/);
+  assert.doesNotMatch(result.stdout, /Source: bot\/templates\/services-secret\.yaml/);
+  assert.match(result.stdout, /prefix: BOT_CREDENTIAL_\s+secretRef:\s+name: chat-credentials/);
   assert.match(result.stdout, /- name: CODEX_ACCESS_TOKEN\s+valueFrom:\s+secretKeyRef:\s+name: shared-auth\s+key: CODEX_ACCESS_TOKEN\s+optional: true/);
   assert.match(result.stdout, /- name: CODEX_REFRESH_TOKEN\s+valueFrom:\s+secretKeyRef:\s+name: shared-auth\s+key: CODEX_REFRESH_TOKEN\s+optional: true/);
+});
+
+test("Helm mounts public AI settings and imports service credentials from a Secret", {
+  skip: !helmAvailable
+}, () => {
+  const models = [{ provider: "anthropic", name: "text-model" }];
+  const discord = [{ botTokenKey: "DISCORD_TOKEN", imageGeneration: false }];
+  const result = render(
+    ...configuredCodex,
+    "--set-json", `config.models=${JSON.stringify(models)}`,
+    "--set", "config.webSearch=true,config.imageGeneration=true",
+    "--set-string", "config.imageGenerationModel=image-model",
+    "--set-json", `config.services.discord=${JSON.stringify(discord)}`,
+    "--set", "config.services.cli.webSearch=false",
+    "--set-string", "config.serviceCredentials.DISCORD_TOKEN=private-token"
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const manifests = result.stdout.split(/^---$/m);
+  const configMap = manifests.find((doc) => doc.includes("kind: ConfigMap"));
+  const secret = manifests.find((doc) => doc.includes("templates/services-secret.yaml"));
+  const config = JSON.parse(configMap.match(/services\.json: \|\s+(.+)/)[1]);
+  assert.deepEqual(config.models, models);
+  assert.equal(config.webSearch, true);
+  assert.equal(config.imageGeneration, true);
+  assert.equal(config.imageGenerationModel, "image-model");
+  assert.deepEqual(config.discord, discord);
+  assert.deepEqual(config.cli, { webSearch: false });
+  assert.doesNotMatch(configMap, /private-token/);
+  assert.match(secret, /DISCORD_TOKEN: private-token/);
+  assert.doesNotMatch(secret, /text-model|image-model|services\.json/);
+  assert.match(result.stdout, /prefix: BOT_CREDENTIAL_\s+secretRef:\s+name: test-bot-services/);
+  assert.match(result.stdout, /name: services-config\s+configMap:\s+name: test-bot-services/);
+});
+
+test("Helm rejects inline service credentials before rendering a ConfigMap", {
+  skip: !helmAvailable
+}, () => {
+  for (const field of ["slack[0].botToken", "slack[0].appToken", "discord[0].botToken", "irc[0].password", "irc[0].sasl.password"]) {
+    const result = render(...configuredCodex, "--set-string", `config.services.${field}=private-token`);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /replace inline tokens and passwords/);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-token/);
+  }
 });
 
 for (const [name, args, message] of [
