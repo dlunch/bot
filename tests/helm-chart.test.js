@@ -124,33 +124,56 @@ test("Helm references optional Codex keys from an existing Secret", {
 test("Helm mounts public AI settings and imports service credentials from a Secret", {
   skip: !helmAvailable
 }, () => {
-  const models = [{ provider: "anthropic", name: "text-model" }];
+  const providers = {
+    router: { api: "chat-completions", baseUrl: "https://openrouter.ai/api/v1", apiKeyKey: "ROUTER_KEY" }
+  };
+  const models = [{ provider: "router", name: "text-model" }];
   const discord = [{ botTokenKey: "DISCORD_TOKEN", imageGeneration: false }];
   const result = render(
-    ...configuredCodex,
+    "--set-json", `config.providers=${JSON.stringify(providers)}`,
     "--set-json", `config.models=${JSON.stringify(models)}`,
     "--set", "config.webSearch=true,config.imageGeneration=true",
     "--set-string", "config.imageGenerationModel=image-model",
     "--set-json", `config.services.discord=${JSON.stringify(discord)}`,
     "--set", "config.services.cli.webSearch=false",
-    "--set-string", "config.serviceCredentials.DISCORD_TOKEN=private-token"
+    "--set-string", "config.serviceCredentials.DISCORD_TOKEN=private-token,config.serviceCredentials.ROUTER_KEY=private-key"
   );
   assert.equal(result.status, 0, result.stderr);
   const manifests = result.stdout.split(/^---$/m);
   const configMap = manifests.find((doc) => doc.includes("kind: ConfigMap"));
   const secret = manifests.find((doc) => doc.includes("templates/services-secret.yaml"));
   const config = JSON.parse(configMap.match(/services\.json: \|\s+(.+)/)[1]);
+  assert.deepEqual(config.providers, providers);
   assert.deepEqual(config.models, models);
   assert.equal(config.webSearch, true);
   assert.equal(config.imageGeneration, true);
   assert.equal(config.imageGenerationModel, "image-model");
   assert.deepEqual(config.discord, discord);
   assert.deepEqual(config.cli, { webSearch: false });
-  assert.doesNotMatch(configMap, /private-token/);
+  assert.doesNotMatch(configMap, /private-token|private-key/);
   assert.match(secret, /DISCORD_TOKEN: private-token/);
+  assert.match(secret, /ROUTER_KEY: private-key/);
   assert.doesNotMatch(secret, /text-model|image-model|services\.json/);
   assert.match(result.stdout, /prefix: BOT_CREDENTIAL_\s+secretRef:\s+name: test-bot-services/);
   assert.match(result.stdout, /name: services-config\s+configMap:\s+name: test-bot-services/);
+});
+
+test("Helm accepts a local provider without any Secret", { skip: !helmAvailable }, () => {
+  const result = render(
+    "--set", "config.providers.local.api=responses,config.providers.local.baseUrl=http://local:8000/v1",
+    "--set", "config.models[0].provider=local,config.models[0].name=test"
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /kind: Secret/);
+});
+
+test("Helm rejects inline provider credentials before rendering a ConfigMap", { skip: !helmAvailable }, () => {
+  for (const value of ["apiKey=private-key", "baseUrl=https://user:private-key@example.org/v1"]) {
+    const result = render("--set-string", `config.providers.router.${value}`);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /apiKeyKey/);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-key/);
+  }
 });
 
 test("Helm rejects inline service credentials before rendering a ConfigMap", {

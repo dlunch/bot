@@ -1,4 +1,9 @@
 {{- $services := .Values.config.services }}
+{{- range $provider := .Values.config.providers }}
+{{- if or (hasKey $provider "apiKey") (regexMatch "://[^/]*@|[?#]" (default "" $provider.baseUrl)) }}
+{{- fail "config.providers is public: replace inline API keys with apiKeyKey references" }}
+{{- end }}
+{{- end }}
 {{- range $entry := concat (default list $services.slack) (default list $services.discord) (default list $services.irc) (list $services.cli) }}
 {{- if and $entry (or (hasKey $entry "botToken") (hasKey $entry "appToken") (hasKey $entry "password") (hasKey ($entry.sasl | default dict) "password")) }}
 {{- fail "config.services is public: replace inline tokens and passwords with botTokenKey, appTokenKey or passwordKey references" }}
@@ -12,5 +17,5 @@ metadata:
     {{- include "bot.labels" . | nindent 4 }}
 data:
   services.json: |
-    {{- $defaults := pick .Values.config "models" "webSearch" "imageGeneration" "imageGenerationModel" }}
+    {{- $defaults := pick .Values.config "providers" "models" "webSearch" "imageGeneration" "imageGenerationModel" }}
     {{- merge $defaults (pick $services "slack" "discord" "irc" "cli") | mustToJson | nindent 4 }}

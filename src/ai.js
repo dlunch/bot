@@ -62,13 +62,13 @@ const attachFileSchema = {
   required: ["filename", "content"],
   additionalProperties: false
 };
-const codexAttachFileTool = {
-  type: "function",
+const attachFileFunction = {
   name: attachFileToolName,
   description: attachFileDescription,
-  parameters: attachFileSchema,
-  strict: false
+  parameters: attachFileSchema
 };
+const responsesAttachFileTool = { type: "function", ...attachFileFunction, strict: false };
+const chatAttachFileTool = { type: "function", function: attachFileFunction };
 const anthropicAttachFileTool = {
   name: attachFileToolName,
   description: attachFileDescription,
@@ -426,7 +426,7 @@ async function* readSseEvents(stream, debug = false) {
           continue;
         }
         // Heartbeats are not model progress. Callback time is not network idle time.
-        if (!event?.type || event.type === "ping") continue;
+        if (event?.type === "ping" || (!event?.type && !event?.choices && !event?.error)) continue;
         clearTimeout(timeout);
         yield event;
         timeout = setTimeout(onTimeout, aiIdleTimeoutMs);
@@ -439,17 +439,19 @@ async function* readSseEvents(stream, debug = false) {
   }
 }
 
-async function parseCodexSseStream(stream, onDelta, itemCollector, onFileEvent) {
+async function parseResponsesSseStream(stream, onDelta, options = {}) {
+  const { itemCollector, onFileEvent, provider = "codex" } = options;
   let deltaText = "";
   let fallbackText = "";
   let finalText;
   let completed = false;
-  const debug = process.env.CODEX_SSE_DEBUG === "1";
+  const label = provider === "codex" ? "Codex" : provider;
+  const debug = provider === "codex" && process.env.CODEX_SSE_DEBUG === "1";
   const announcedFileCalls = new Set();
 
   const handleEvent = async (event) => {
-    if (event.type === "response.failed" || event.type === "response.incomplete" || event.type === "error") {
-      throw new Error(`Codex stream failed (${event.type})`);
+    if (event.error || event.type === "response.failed" || event.type === "response.incomplete" || event.type === "error") {
+      throw new Error(`${label} stream failed (${event.type || "error"})`);
     }
 
     if (debug) {
@@ -497,6 +499,7 @@ async function parseCodexSseStream(stream, onDelta, itemCollector, onFileEvent) 
       event?.type === "response.output_item.done" &&
       (event.item?.type === "message" ||
         event.item?.type === "function_call" ||
+        event.item?.type === "web_search_call" ||
         event.item?.type === "reasoning")
     ) {
       // Items are re-sent verbatim on tool follow-up requests (store:false), so
@@ -525,7 +528,7 @@ async function parseCodexSseStream(stream, onDelta, itemCollector, onFileEvent) 
       break;
     }
   }
-  if (!completed) throw new Error("Codex stream ended before response.completed");
+  if (!completed) throw new Error(`${label} stream ended before response.completed`);
 
   // Completion snapshots may omit text or contain only part of the output.
   // Use them only to extend the text already received, never to replace it.
@@ -677,7 +680,71 @@ class RateLimitError extends Error {
   }
 }
 
+async function requestOpenAiCompatible({ provider, providerConfig }, path, body) {
+  const { baseUrl, apiKey } = providerConfig;
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream"
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const res = await requestAiResponse(`${baseUrl}/${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body)
+  });
+  if (res.status === 429) {
+    throw new RateLimitError(provider, body.model, `HTTP ${res.status}`);
+  }
+  if (!res.ok) {
+    throw new Error(`${provider} request failed (model=${body.model}, HTTP ${res.status})`);
+  }
+  return res;
+}
+
 async function callCodex(model, context, systemPrompt, webSearch, onDelta, options = {}) {
+  const request = async (body) => {
+    body.prompt_cache_key = codexSessionId;
+
+    if (process.env.CODEX_SSE_DEBUG === "1") {
+      process.stderr.write(
+        `[codex-sse][request] body=${JSON.stringify(body)}\n`
+      );
+    }
+
+    const res = await requestCodex("responses", body);
+
+    if (process.env.CODEX_SSE_DEBUG === "1") {
+      const headerNames = [];
+      for (const [name] of res.headers?.entries?.() || []) {
+        const normalizedName = String(name).toLowerCase();
+        if (codexDebugResponseHeaderNames.has(normalizedName)) {
+          headerNames.push(normalizedName);
+        }
+      }
+      process.stderr.write(
+        `[codex-sse][response] status=${res.status} header_names=${JSON.stringify([...new Set(headerNames)])}\n`
+      );
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`Codex authentication failed (model=${model}, HTTP ${res.status})`);
+    }
+
+    if (res.status === 429) {
+      throw new RateLimitError("codex", model, `HTTP ${res.status}`);
+    }
+
+    if (!res.ok) {
+      throw new Error(`Codex request failed (model=${model}, HTTP ${res.status})`);
+    }
+
+    return res;
+  };
+
+  return callResponses(model, context, systemPrompt, onDelta, { ...options, webSearch }, request);
+}
+
+async function callResponses(model, context, systemPrompt, onDelta, options, request) {
   const imageGeneration = options?.imageGeneration === true;
   const onImage = typeof options?.onImage === "function" ? options.onImage : undefined;
   const onImageEvent =
@@ -687,14 +754,14 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
     typeof options?.onFileEvent === "function" ? options.onFileEvent : undefined;
 
   const tools = [];
-  if (webSearch) {
+  if (options.webSearch) {
     tools.push({ type: "web_search" });
   }
   if (imageGeneration) {
     tools.push(imageGenerationTool);
   }
   if (onFile) {
-    tools.push(codexAttachFileTool);
+    tools.push(responsesAttachFileTool);
   }
   const handleAttachFile = onFile ? createAttachFileHandler(onFile) : undefined;
   const hasFunctionTools = Boolean(handleAttachFile || imageGeneration);
@@ -734,8 +801,7 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
       stream: true,
       // reasoning items must round-trip with encrypted_content under
       // store:false, or follow-up requests carrying a function_call get 400.
-      include: hasFunctionTools ? ["reasoning.encrypted_content"] : [],
-      prompt_cache_key: codexSessionId
+      include: hasFunctionTools ? ["reasoning.encrypted_content"] : []
     };
 
     const collector = hasFunctionTools ? { items: [] } : undefined;
@@ -743,48 +809,16 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
     let roundText;
 
     try {
-      if (process.env.CODEX_SSE_DEBUG === "1") {
-        process.stderr.write(
-          `[codex-sse][request] body=${JSON.stringify(body)}\n`
-        );
-      }
-
-      const res = await requestCodex("responses", body);
-
-      if (process.env.CODEX_SSE_DEBUG === "1") {
-        const headerNames = [];
-        for (const [name] of res.headers?.entries?.() || []) {
-          const normalizedName = String(name).toLowerCase();
-          if (codexDebugResponseHeaderNames.has(normalizedName)) {
-            headerNames.push(normalizedName);
-          }
-        }
-        process.stderr.write(
-          `[codex-sse][response] status=${res.status} header_names=${JSON.stringify([...new Set(headerNames)])}\n`
-        );
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        throw new Error(`Codex authentication failed (model=${model}, HTTP ${res.status})`);
-      }
-
-      if (res.status === 429) {
-        throw new RateLimitError("codex", model, `HTTP ${res.status}`);
-      }
-
-      if (!res.ok) {
-        throw new Error(`Codex request failed (model=${model}, HTTP ${res.status})`);
-      }
-
+      const res = await request(body);
       if (res.body) {
-        roundText = await parseCodexSseStream(
-          res.body, loopOnDelta, collector, onFileEvent
-        );
+        roundText = await parseResponsesSseStream(res.body, loopOnDelta, {
+          itemCollector: collector, onFileEvent, provider: options.provider
+        });
       } else {
         // Non-streaming fallback: tool loop unsupported here, return text only.
         const raw = await res.text();
         const text = raw.includes("data:")
-          ? await parseCodexSseStream(new Response(raw).body)
+          ? await parseResponsesSseStream(new Response(raw).body, undefined, { provider: options.provider })
           : extractOutputText(parseJson(raw));
         if (cumulativeText.length === lenBefore && text) {
           cumulativeText = cumulativeText
@@ -844,6 +878,96 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
       !hasMessageItem && roundText ? [{ role: "assistant", content: roundText }] : [];
     input = [...input, ...assistantFallback, ...collector.items, ...outputs];
     needSeparator = true;
+  }
+}
+
+async function callChatCompletions(entry, context, systemPrompt, onDelta, options) {
+  const { provider, name: model } = entry;
+  const messages = addOriginalUserTurnProtocol(context);
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    message.content = message.content.map((part) => part.type === "input_text"
+      ? { type: "text", text: part.text }
+      : { type: "image_url", image_url: { url: part.image_url } });
+  }
+  messages.unshift({ role: "system", content: systemPrompt });
+
+  const handleAttachFile = options.onFile ? createAttachFileHandler(options.onFile) : undefined;
+  const body = {
+    model,
+    messages,
+    stream: true,
+    reasoning_effort: options.reasoningEffort,
+    ...(handleAttachFile ? { tools: [chatAttachFileTool] } : {})
+  };
+
+  let cumulativeText = "";
+  for (let round = 0; ; round++) {
+    const res = await requestOpenAiCompatible(entry, "chat/completions", body);
+    const calls = new Map();
+    const reasoningDetails = [];
+    let roundText = "";
+    let finishReason;
+    for await (const event of readSseEvents(res.body)) {
+      const choice = event.choices?.[0];
+      if (event.error || event.type === "error" || choice?.finish_reason === "error") {
+        throw new Error(`${provider} stream failed (error)`);
+      }
+      if (!choice) continue;
+
+      const { delta } = choice;
+      if (delta?.content) {
+        if (!roundText && cumulativeText && !cumulativeText.endsWith("\n")) {
+          cumulativeText += "\n";
+        }
+        roundText += delta.content;
+        cumulativeText += delta.content;
+        await onDelta(delta.content, cumulativeText);
+      }
+      // OpenRouter requires the reasoning sequence on tool follow-ups.
+      if (delta?.reasoning_details) reasoningDetails.push(...delta.reasoning_details);
+      for (const part of delta?.tool_calls || []) {
+        let call = calls.get(part.index);
+        if (!call) {
+          call = { id: part.id, type: "function", function: { name: "", arguments: "" } };
+          calls.set(part.index, call);
+        }
+        if (part.function?.name) {
+          call.function.name += part.function.name;
+          if (call.function.name === attachFileToolName) {
+            await options.onFileEvent({ type: "tool_calls", itemId: call.id, callId: call.id });
+          }
+        }
+        call.function.arguments += part.function?.arguments || "";
+      }
+      if (choice.finish_reason) {
+        finishReason = choice.finish_reason;
+        break;
+      }
+    }
+    if (!finishReason) throw new Error(`${provider} stream ended before finish_reason`);
+    if (finishReason !== "stop" && finishReason !== "tool_calls") {
+      throw new Error(`${provider} stream failed (${finishReason})`);
+    }
+    // Some compatible servers finish a tool-call turn with "stop".
+    if (!calls.size) return cumulativeText;
+    if (round >= maxToolRounds) {
+      console.warn(`[ai] tool round limit reached (${maxToolRounds}), stopping loop`);
+      return cumulativeText;
+    }
+
+    messages.push({
+      role: "assistant",
+      content: roundText || null,
+      tool_calls: [...calls.values()],
+      ...(reasoningDetails.length ? { reasoning_details: reasoningDetails } : {})
+    });
+    for (const call of calls.values()) {
+      const result = call.function.name === attachFileToolName && handleAttachFile
+        ? await handleAttachFile(call.function.arguments)
+        : { output: `Error: unknown tool ${call.function.name}` };
+      messages.push({ role: "tool", tool_call_id: call.id, content: result.output });
+    }
   }
 }
 
@@ -1094,13 +1218,20 @@ export async function createAiResponse(context, options = {}) {
     ? Math.max(0, Number(options.transientRetryCount))
     : 2;
 
-  for (const [index, { provider, name: model }] of models.entries()) {
+  const callOptions = {
+    reasoningEffort: options.reasoningEffort,
+    onFile: wrappedOnFile,
+    onFileEvent
+  };
+  for (const [index, entry] of models.entries()) {
+    const { provider, name: model, providerConfig } = entry;
     let movedToNextModel = false;
 
-    if (imageGeneration && provider === "anthropic") {
-      console.warn(
-        `[ai] imageGeneration ignored for anthropic provider model=${model}`
-      );
+    if (imageGeneration && provider !== "codex") {
+      console.warn(`[ai] imageGeneration ignored for ${provider} provider model=${model}`);
+    }
+    if (webSearch && providerConfig?.api === "chat-completions") {
+      console.warn(`[ai] webSearch ignored for ${provider} provider model=${model}`);
     }
 
     let transientRetries = 0;
@@ -1110,22 +1241,25 @@ export async function createAiResponse(context, options = {}) {
       fileCount = 0;
       fileActivity = false;
       try {
-        const result = provider === "anthropic"
-          ? await callAnthropic(model, context, systemPrompt, wrappedOnDelta, {
-              webSearch,
-              reasoningEffort: options.reasoningEffort,
-              onFile: wrappedOnFile,
-              onFileEvent
-            })
-          : await callCodex(model, context, systemPrompt, webSearch, wrappedOnDelta, {
-              reasoningEffort: options.reasoningEffort,
-              imageGeneration,
-              imageGenerationModel: options.imageGenerationModel,
-              onImage: wrappedOnImage,
-              onImageEvent,
-              onFile: wrappedOnFile,
-              onFileEvent
-            });
+        let result;
+        if (provider === "anthropic") {
+          result = await callAnthropic(model, context, systemPrompt, wrappedOnDelta, { ...callOptions, webSearch });
+        } else if (provider === "codex") {
+          result = await callCodex(model, context, systemPrompt, webSearch, wrappedOnDelta, {
+            ...callOptions,
+            imageGeneration,
+            imageGenerationModel: options.imageGenerationModel,
+            onImage: wrappedOnImage,
+            onImageEvent
+          });
+        } else if (providerConfig.api === "chat-completions") {
+          result = await callChatCompletions(entry, context, systemPrompt, wrappedOnDelta, callOptions);
+        } else {
+          result = await callResponses(
+            model, context, systemPrompt, wrappedOnDelta, { ...callOptions, provider, webSearch },
+            (body) => requestOpenAiCompatible(entry, "responses", body)
+          );
+        }
 
         // A completed image-tool attempt must not restart the whole conversation.
         if (result.trim() || imageCount > 0 || fileCount > 0 || imageActivity) {
@@ -1180,7 +1314,7 @@ export function getAiConfig() {
 
 // Internal helpers exported for unit tests only. Do not consume from production code.
 export const __testing__ = {
-  parseCodexSseStream,
+  parseResponsesSseStream,
   callCodex,
   parseAnthropicSseStream,
   callAnthropic,

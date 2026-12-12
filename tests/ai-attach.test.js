@@ -1817,6 +1817,113 @@ test("B4 createAiResponse: codex end-to-end tool chain (file collected + follow-
   }
 });
 
+test("a Responses provider streams and replays tool calls without Codex credentials or options", async (t) => {
+  const providerConfig = { api: "responses", baseUrl: "https://example.org/v1", apiKey: "test-key" };
+  const search = { type: "web_search_call", id: "ws_1", status: "completed" };
+  const fetchMock = installFetchMock(() => fakeOkResponseWithStream(
+    fetchMock.calls.length === 1
+      ? sseEvent({ type: "response.output_item.done", item: search }) + codexToolCallRound1Sse()
+      : sseEvent({ type: "response.output_text.delta", delta: "Done" })
+  ));
+  t.after(fetchMock.restore);
+  const warnings = silenceWarn();
+  t.after(warnings.restore);
+  const files = [];
+  const content = [{ type: "input_image", image_url: `data:image/png;base64,${HELLO_B64}` }];
+  const answer = await createAiResponse([{ role: "user", content, timestamp }], {
+    models: [{ provider: "remote", name: "model", providerConfig }],
+    webSearch: true, imageGeneration: true, reasoningEffort: "high",
+    onFile: (file) => files.push(file)
+  });
+  assert.equal(answer, "Here is the script.\nDone");
+  assert.deepEqual(files, [attachArgs]);
+  assert.equal(warnings.warnCalls.length, 1);
+  assert.match(warnings.warnCalls[0][0], /imageGeneration ignored for remote/);
+  for (const { url, init } of fetchMock.calls) {
+    assert.equal(url, "https://example.org/v1/responses");
+    assert.deepEqual(init.headers, {
+      "Content-Type": "application/json", Accept: "text/event-stream", Authorization: "Bearer test-key"
+    });
+    const body = JSON.parse(init.body);
+    assert.equal(body.prompt_cache_key, undefined);
+    assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+    assert.deepEqual(body.reasoning, { effort: "high" });
+    assert.deepEqual(body.tools.map((tool) => tool.name || tool.type), ["web_search", "attach_file"]);
+  }
+  const [first, second] = fetchMock.calls.map(({ init }) => JSON.parse(init.body));
+  assert.deepEqual(first.input.at(-1).content, content);
+  assert.deepEqual(second.input.slice(first.input.length, -1), [search, reasoningItem, round1MessageItem, functionCallItem]);
+  assert.equal(second.input.at(-1).call_id, functionCallItem.call_id);
+});
+
+test("Chat Completions streams text and follows up interleaved file calls by index", async (t) => {
+  const providerConfig = { api: "chat-completions", baseUrl: "http://localhost:8000/v1" };
+  const image = `data:image/png;base64,${HELLO_B64}`;
+  const content = [{ type: "input_text", text: "write" }, { type: "input_image", image_url: image }];
+  const details = [{ type: "reasoning.encrypted", data: "signature", index: 0 }];
+  const expected = [attachArgs, { filename: "extra.txt", content: "more" }];
+  const calls = expected.map((args, index) => ({
+    id: `call_${index}`, type: "function", function: { name: "attach_file", arguments: JSON.stringify(args) }
+  }));
+  const chunks = [
+    { content: "Here", reasoning_details: details },
+    { tool_calls: calls.map((call, index) => ({
+      index, ...call, function: { name: "attach_file", arguments: "{" }
+    })) },
+    { tool_calls: [1, 0].map((index) => ({
+      index, function: { arguments: calls[index].function.arguments.slice(1) }
+    })) }
+  ];
+  const fetchMock = installFetchMock(() => {
+    const first = fetchMock.calls.length === 1;
+    const deltas = first ? chunks : [{ content: "All" }, { content: " done" }];
+    return new Response(": OPENROUTER PROCESSING\n\n" +
+      deltas.map((delta) => sseEvent({ choices: [{ delta }] })).join("") +
+      sseEvent({ choices: [{ delta: {}, finish_reason: first ? "tool_calls" : "stop" }] }) +
+      "data: [DONE]\n\n");
+  });
+  t.after(fetchMock.restore);
+  const warnings = silenceWarn();
+  t.after(warnings.restore);
+  const files = [];
+  const events = [];
+  const deltas = [];
+  const answer = await createAiResponse([{ role: "user", content, timestamp }], {
+    models: [{ provider: "local", name: "model", providerConfig }],
+    webSearch: true, imageGeneration: true, reasoningEffort: "medium",
+    onDelta: (delta, full) => deltas.push([delta, full]),
+    onFileEvent: (event) => events.push(event.callId),
+    onFile: (file) => files.push(file)
+  });
+  assert.deepEqual(files, expected);
+  assert.deepEqual(events, ["call_0", "call_1"]);
+  assert.equal(answer, "Here\nAll done");
+  assert.deepEqual(deltas, [["Here", "Here"], ["All", "Here\nAll"], [" done", answer]]);
+  assert.deepEqual(warnings.warnCalls.map(([message]) => message), [
+    "[ai] imageGeneration ignored for local provider model=model",
+    "[ai] webSearch ignored for local provider model=model"
+  ]);
+  const { url, init } = fetchMock.calls[0];
+  assert.equal(url, "http://localhost:8000/v1/chat/completions");
+  assert.equal(init.headers.Authorization, undefined);
+  const body = JSON.parse(init.body);
+  assert.equal(body.reasoning_effort, "medium");
+  assert.deepEqual(body.tools.map((tool) => tool.function.name), ["attach_file"]);
+  assert.equal(body.messages[0].role, "system");
+  assert.deepEqual(body.messages.slice(1), [
+    { role: "user", content: protocolPreamble },
+    { role: "assistant", content: userTurnDelimiter },
+    { role: "user", content: sentAt },
+    { role: "user", content: [{ type: "text", text: "write" }, { type: "image_url", image_url: { url: image } }] }
+  ]);
+  assert.deepEqual(JSON.parse(fetchMock.calls[1].init.body).messages.slice(body.messages.length), [
+    { role: "assistant", content: "Here", tool_calls: calls, reasoning_details: details },
+    ...expected.map(({ filename }, index) => ({
+      role: "tool", tool_call_id: calls[index].id, content: `File "${filename}" attached and delivered to the user.`
+    }))
+  ]);
+});
+
 test("createAiResponse delivers files through the configured Anthropic model", async () => {
   const keyStub = installAnthropicKey();
   const bodies = [];

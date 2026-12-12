@@ -62,8 +62,19 @@ auth:
     mountPath: /app/data
 
 config:
+  # Include the API version in baseUrl. Omit apiKeyKey for unauthenticated servers.
+  providers: {}
+  #   openrouter:
+  #     api: chat-completions
+  #     baseUrl: https://openrouter.ai/api/v1
+  #     apiKeyKey: OPENROUTER_API_KEY
+  #   local:
+  #     api: responses
+  #     baseUrl: http://model-server:8000/v1
   # Each model declares its provider. Array order is the fallback order.
   models: []
+  # - provider: openrouter
+  #   name: openai/gpt-5
   # - provider: codex
   #   name: gpt-5.3-codex
   webSearch: false
@@ -71,7 +82,7 @@ config:
   # Empty uses the image API client's default model.
   imageGenerationModel: ""
 
-  # Services reference keys in this Secret. The pod imports them with a BOT_CREDENTIAL_ prefix.
+  # Services and providers reference keys in this Secret. The pod adds a BOT_CREDENTIAL_ prefix.
   servicesExistingSecret: ""
   # Used to generate a Secret when servicesExistingSecret is empty.
   serviceCredentials: {}

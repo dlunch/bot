@@ -96,6 +96,52 @@ test("services and CLI inherit global AI settings and can override each field", 
   }
 });
 
+test("services and CLI resolve named providers in inherited and overridden model lists", async (t) => {
+  const router = { api: "chat-completions", baseUrl: "https://openrouter.ai/api/v1" };
+  const local = { api: "responses", baseUrl: "http://localhost:8000/v1" };
+  const first = { provider: "router", name: "openai/gpt-5" };
+  const second = { provider: "local", name: "local-model" };
+  const { file, cleanup } = await writeTempServices({
+    providers: { router: { ...router, baseUrl: router.baseUrl + "/", apiKeyKey: "TEST_ROUTER" }, local },
+    models: [first, ...models],
+    discord: [{}],
+    cli: { models: [second, first] }
+  });
+  t.after(cleanup);
+  const previous = process.env.BOT_CREDENTIAL_TEST_ROUTER;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BOT_CREDENTIAL_TEST_ROUTER;
+    else process.env.BOT_CREDENTIAL_TEST_ROUTER = previous;
+  });
+  process.env.BOT_CREDENTIAL_TEST_ROUTER = "test-key";
+  const config = await loadServicesConfig(file);
+  const resolved = { ...first, providerConfig: { ...router, apiKey: "test-key" } };
+  assert.deepEqual(config.discord[0].models, [resolved, ...models]);
+  assert.deepEqual((await loadCliConfig(file)).models, [
+    { ...second, providerConfig: { ...local, apiKey: undefined } }, resolved
+  ]);
+  delete process.env.BOT_CREDENTIAL_TEST_ROUTER;
+  await assert.rejects(loadCliConfig(file), /Missing service credential for apiKeyKey/);
+});
+
+test("invalid provider definitions and unknown model providers fail at load time", async (t) => {
+  const { file, cleanup } = await writeTempServices({});
+  t.after(cleanup);
+  const local = { api: "responses", baseUrl: "http://localhost:8000/v1" };
+  for (const [providers, message] of [
+    [[], /providers must be an object/],
+    [{ codex: local }, /reserved provider name/],
+    [{ local: { ...local, api: "chat" } }, /providers.local.api must be/],
+    [{ local: { ...local, baseUrl: "file:///v1" } }, /providers.local.baseUrl/],
+    [{ local: { ...local, baseUrl: "https://example.org/v1?" } }, /providers.local.baseUrl/],
+    [{ local: { ...local, apiKey: "secret" } }, /Use apiKeyKey/],
+    [{}, /Unknown model provider "local"/]
+  ]) {
+    await fs.writeFile(file, JSON.stringify({ providers, models: [{ provider: "local", name: "test" }], cli: {} }));
+    await assert.rejects(loadServicesConfig(file), message);
+  }
+});
+
 test("missing IRC password references fail before connecting", async (t) => {
   const irc = { passwordKey: "TEST_IRC_PASSWORD", sasl: { passwordKey: "TEST_IRC_SASL" } };
   const { file, cleanup } = await writeTempServices({ irc: [irc] });

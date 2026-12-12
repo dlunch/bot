@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import url from "node:url";
 import { getAiConfig } from "./ai.js";
-import { resolveServiceSettings } from "./service-config.js";
+import { parseServicesConfig, readCredential, resolveServiceSettings } from "./service-config.js";
 import { initializeCodexAuth } from "./codex-auth.js";
 import { startSlackBot } from "./connectors/slack.js";
 import { startDiscordBot } from "./connectors/discord.js";
@@ -22,19 +22,9 @@ const maxContextBytes = parseMaxContextBytes(process.env.MAX_CONTEXT_BYTES);
 const slackStreamUpdateMs = Number(process.env.SLACK_STREAM_UPDATE_MS || 800);
 const discordStreamUpdateMs = Number(process.env.DISCORD_STREAM_UPDATE_MS || 800);
 
-function readCredential(entry, field) {
-  const ref = `${field}Key`;
-  if (Object.hasOwn(entry, field)) throw new Error(`Use ${ref} to reference a credential`);
-  const key = entry[ref];
-  if (key === undefined) return undefined;
-  const value = typeof key === "string" && process.env[`BOT_CREDENTIAL_${key}`];
-  if (!value) throw new Error(`Missing service credential for ${ref}`);
-  return value;
-}
-
 export async function loadServicesConfig(filePath = defaultServicesFile) {
   const content = await fs.readFile(filePath, "utf8");
-  const parsed = JSON.parse(content);
+  const parsed = parseServicesConfig(content);
   const slack = (parsed.slack || []).map((entry) => ({
     name: entry.name || "slack",
     botToken: readCredential(entry, "botToken"),

@@ -13,7 +13,7 @@ import { pngImage, animatedGif } from "./fixtures/images.js";
 import { __testing__ as codexAuthTesting } from "../src/codex-auth.js";
 
 const {
-  parseCodexSseStream,
+  parseResponsesSseStream,
   parseAnthropicSseStream,
   callCodex,
   callAnthropic,
@@ -134,10 +134,10 @@ function sseEvent(obj) {
 
 test("SSE terminal events settle without EOF and cancel the open connection", { timeout: 2000 }, async (t) => {
   for (const [parser, terminal, expectedError] of [
-    [parseCodexSseStream, { type: "response.completed", response: { output_text: "answer" } }],
-    [parseCodexSseStream, "[DONE]", "Codex stream ended before response.completed"],
+    [parseResponsesSseStream, { type: "response.completed", response: { output_text: "answer" } }],
+    [parseResponsesSseStream, "[DONE]", "Codex stream ended before response.completed"],
     ...["response.failed", "response.incomplete", "error"].map((type) => [
-      parseCodexSseStream, { type, error: { message: "SENTINEL-secret" } }, `Codex stream failed (${type})`
+      parseResponsesSseStream, { type, error: { message: "SENTINEL-secret" } }, `Codex stream failed (${type})`
     ]),
     [parseAnthropicSseStream, { type: "message_stop" }],
     [parseAnthropicSseStream, { type: "error", error: { message: "SENTINEL-secret" } }, "Anthropic stream failed (error)"]
@@ -168,7 +168,7 @@ test("SSE terminal events settle without EOF and cancel the open connection", { 
   }
 });
 
-for (const parser of [parseCodexSseStream, parseAnthropicSseStream]) {
+for (const parser of [parseResponsesSseStream, parseAnthropicSseStream]) {
   test(`${parser.name}: heartbeats and partial frames cannot keep a stalled stream alive`, { timeout: 2000 }, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let source;
@@ -197,7 +197,7 @@ test("SSE idle deadline resets on reasoning progress and excludes callback time"
     start(controller) { source = controller; },
     cancel() { cancelled = true; }
   });
-  const result = parseCodexSseStream(stream, () => {
+  const result = parseResponsesSseStream(stream, () => {
     t.mock.timers.tick(300_001);
     assert.equal(cancelled, false, "connector callbacks are outside the network idle deadline");
   });
@@ -1292,6 +1292,53 @@ test("a rate-limited Codex model falls back to Anthropic, which skips image gene
     fetchMock.restore();
     if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = prevKey;
+  }
+});
+
+test("compatible providers fall back on HTTP 429 only before output starts", async (t) => {
+  const router = { api: "responses", baseUrl: "https://example.org/v1", apiKey: "test-key" };
+  const local = { api: "chat-completions", baseUrl: "http://localhost:8000/v1" };
+  const models = [
+    { provider: "router", name: "first", providerConfig: router },
+    { provider: "local", name: "second", providerConfig: local },
+    { provider: "router", name: "last", providerConfig: router }
+  ];
+  const file = { filename: "result.txt", content: "answer" };
+  const fetchMock = installFetchMock(() => {
+    if (fetchMock.calls.length !== 2) return new Response(null, { status: 429 });
+    return new Response(sseEvent({ choices: [{
+      delta: { tool_calls: [{
+        index: 0, id: "call", type: "function",
+        function: { name: "attach_file", arguments: JSON.stringify(file) }
+      }] },
+      finish_reason: "tool_calls"
+    }] }));
+  });
+  t.after(fetchMock.restore);
+  const files = [];
+  await assert.rejects(createAiResponse([{ role: "user", content: "go" }], {
+    models, onFile: (item) => files.push(item)
+  }), /\[local\] rate limited on model=second/);
+  assert.deepEqual(files, [file]);
+  assert.deepEqual(fetchMock.calls.map(({ init }) => JSON.parse(init.body).model), ["first", "second", "second"]);
+});
+
+test("Chat Completions rejects interrupted streams and OpenRouter stream errors", async () => {
+  const providerConfig = { api: "chat-completions", baseUrl: "https://example.org/api/v1" };
+  const models = [{ provider: "router", name: "test", providerConfig }];
+  for (const [tail, message] of [
+    ["data: [DONE]\n\n", "router stream ended before finish_reason"],
+    [sseEvent({ error: { code: 502, message: "private" }, choices: [{ finish_reason: "error" }] }),
+      "router stream failed (error)"]
+  ]) {
+    const fetchMock = installFetchMock(() => new Response(
+      sseEvent({ choices: [{ delta: { content: "partial" } }] }) + tail
+    ));
+    try {
+      await assert.rejects(createAiResponse([{ role: "user", content: "go" }], { models }), { message });
+    } finally {
+      fetchMock.restore();
+    }
   }
 });
 

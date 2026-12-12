@@ -1,10 +1,17 @@
 {
+  "providers": {
+    "local": { "api": "chat-completions", "baseUrl": "http://localhost:8000/v1" }
+  },
   "models": [{ "provider": "codex", "name": "gpt-5.3-codex" }],
   "webSearch": false,
   "imageGeneration": false,
   "imageGenerationModel": "gpt-image-2.6-sunburst",
   "cli": {
     "name": "dev",
+    "models": [
+      { "provider": "codex", "name": "gpt-5.3-codex" },
+      { "provider": "local", "name": "local-model" }
+    ],
     "reasoningEffort": "medium",
     "systemPrompt": "You are a helpful CLI assistant.",
     "imageGeneration": true

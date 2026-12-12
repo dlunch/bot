@@ -5,7 +5,7 @@ import readline from "node:readline/promises";
 import url from "node:url";
 import { stdin as input, stdout as output } from "node:process";
 import { createAiResponse } from "./ai.js";
-import { resolveServiceSettings } from "./service-config.js";
+import { parseServicesConfig, resolveServiceSettings } from "./service-config.js";
 import { initializeCodexAuth } from "./codex-auth.js";
 
 const servicesFile = path.join(process.cwd(), "config", "services.json");
@@ -13,7 +13,7 @@ export const defaultCliCodexAuthFile = path.join(os.homedir(), ".codex", "auth.j
 
 export async function loadCliConfig(filePath) {
   const content = await fs.readFile(filePath, "utf8");
-  const parsed = JSON.parse(content);
+  const parsed = parseServicesConfig(content);
   const cliSection = parsed.cli;
 
   if (!cliSection || typeof cliSection !== "object") {

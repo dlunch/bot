@@ -11,7 +11,7 @@
 
 ```bash
 npm install
-# Codex CLI로 먼저 로그인한 뒤 실행
+# Codex를 사용할 때만 먼저 로그인
 codex login
 npm run chat
 ```
@@ -105,8 +105,9 @@ CLI 명령:
 ```
 
 `config/services.example.json` 예시 파일도 함께 제공합니다.
-최상위 `models`는 대화 모델의 시도 순서입니다. 각 항목에 `provider`(`codex` 또는 `anthropic`)와
-모델 이름 `name`을 함께 적습니다. 첫 모델이 응답을 시작하기 전에 호출 한도에 걸리면 다음 모델을 시도합니다.
+최상위 `models`는 대화 모델의 시도 순서입니다. 각 항목의 `provider`에는 `codex`, `anthropic` 또는
+아래에서 등록한 공급자 이름을, `name`에는 모델 이름을 적습니다. 모델이 응답을 시작하기 전에
+호출 한도에 걸리면 다음 모델을 시도합니다.
 Slack, Discord, IRC, CLI는 `models`, `webSearch`, `imageGeneration`, `imageGenerationModel`을 상속합니다.
 서비스에 따로 적은 항목만 바뀝니다. `models`는 목록 전체를 교체하고, `false`는 전역에서 켠 기능도 끕니다.
 
@@ -126,6 +127,39 @@ CLI와 Slack/Discord/IRC의 각 설정에 `"reasoningEffort": "high"`를 추가�
 [OpenAI 공식 문서](https://developers.openai.com/api/docs/guides/reasoning)와
 [Anthropic 공식 문서](https://platform.claude.com/docs/en/build-with-claude/effort)를 참고하세요.
 Helm에서도 `config.services.slack[]`, `discord[]`, `irc[]`의 각 항목에 같은 필드를 넣습니다.
+
+### OpenAI 호환 공급자
+
+OpenRouter나 직접 운영하는 서버는 최상위 `providers`에 한 번만 등록합니다.
+예를 들어 다음 설정은 OpenRouter를 먼저 호출하고, 호출 한도에 걸리면 로컬 서버를 사용합니다.
+
+```json
+{
+  "providers": {
+    "openrouter": {
+      "api": "chat-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKeyKey": "OPENROUTER_API_KEY"
+    },
+    "local": { "api": "responses", "baseUrl": "http://localhost:8000/v1" }
+  },
+  "models": [
+    { "provider": "openrouter", "name": "openai/gpt-5" },
+    { "provider": "local", "name": "local-model" }
+  ],
+  "cli": {}
+}
+```
+
+`baseUrl`에는 버전 경로까지 적습니다. 봇이 `api`에 따라 `/chat/completions` 또는 `/responses`를 붙입니다.
+위 예시에서는 `BOT_CREDENTIAL_OPENROUTER_API_KEY` 환경변수에서 API 키를 읽어 Bearer 토큰으로 보냅니다.
+인증이 필요 없는 서버는 `apiKeyKey`를 생략합니다. 설정을 읽을 때 등록한 모든 공급자의 키를 확인합니다.
+
+두 방식 모두 스트리밍, 이미지 입력, 파일 첨부 도구(`attach_file`)를 지원합니다.
+`reasoningEffort`는 Chat Completions에서 `reasoning_effort`로, Responses에서 `reasoning.effort`로 전달됩니다.
+`webSearch`를 켜면 Responses 요청에 [`web_search` 도구](https://developers.openai.com/api/docs/guides/tools-web-search)를 추가합니다.
+[OpenRouter](https://openrouter.ai/docs/api_reference/responses/web-search)처럼 별도 도구 이름을 쓰는 공급자에서는
+표준 도구 지원 여부를 먼저 확인하세요. Chat Completions에서는 웹 검색을 건너뛰고 경고를 한 번 남깁니다.
 
 ## 3) Slack App 준비
 
@@ -167,7 +201,7 @@ Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image
 - `imageGeneration`은 Boolean literal(`true` / `false`)만 받습니다. 문자열 `"true"`는 false로 처리됩니다(strict `=== true` 비교).
 - 생략하거나 `false`이면 기존 텍스트 응답 페이로드와 바이트 레벨로 동일하게 동작합니다(회귀 없음).
 - IRC는 파일 첨부가 불가능하여 이 플래그를 설정해도 무시됩니다.
-- Anthropic provider 경로에서는 플래그가 무시되며 기동 시 `[ai] imageGeneration ignored for anthropic provider ...` 형태의 warn 로그가 한 번 남습니다.
+- Anthropic과 OpenAI 호환 공급자에서는 이미지 생성을 건너뛰고 해당 모델을 호출할 때 경고를 한 번 남깁니다.
 
 다음 설정은 Slack 봇에서만 이미지 생성을 켭니다.
 
@@ -195,14 +229,14 @@ Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image
 
 ## 7) 실행
 
-서버 실행 시 `CODEX_AUTH_FILE`을 영속적이고 쓰기 가능한 JSON 경로로 지정합니다. 해당 파일이
+서버에서 Codex를 사용할 때는 `CODEX_AUTH_FILE`을 영속적이고 쓰기 가능한 JSON 경로로 지정합니다. 해당 파일이
 아직 없을 때에만 `CODEX_ACCESS_TOKEN`과 `CODEX_REFRESH_TOKEN`을 함께 seed로 제공합니다.
 토큰은 셸 명령에 직접 입력하지 말고 process supervisor나 secret manager의 보호된 환경변수
 주입 기능을 사용하세요. 첫 기동에서 JSON 파일이 만들어진 뒤에는 그 파일이 최신 인증
 상태의 원본입니다.
 
-`npm run start`는 시작 시 인증 번들을 초기화한 다음 connector를 시작합니다. Anthropic만
-사용하는 구성이라면 Codex token 없이도 기동할 수 있습니다.
+`npm run start`는 시작 시 인증 번들을 초기화한 다음 connector를 시작합니다. Anthropic이나
+OpenAI 호환 공급자만 사용하면 Codex token 없이도 기동할 수 있습니다.
 
 모델에는 각 사용자 메시지의 전송 시각이 함께 전달됩니다. 시각은 프로세스의 시간대로 표기되므로
 `TZ` 환경 변수(예: `TZ=Asia/Seoul`)로 지정합니다. Helm chart에서는 `env.timeZone` 값을 사용합니다.
@@ -220,7 +254,7 @@ docker run --rm \
   slack-openai-bot
 ```
 
-`bot-auth.env`는 secret manager 또는 보호된 편집기로 만들고 mode `0600`을 적용합니다. 최초
+`bot-auth.env`는 secret manager 또는 보호된 편집기로 만들고 mode `0600`을 적용합니다. Codex 최초
 기동에는 `CODEX_ACCESS_TOKEN`과 `CODEX_REFRESH_TOKEN` 두 항목이 모두 있어야 합니다.
 파일 내용을 출력하거나 저장소에 추가하지 마세요. `./data`는 컨테이너의 UID 1000이 쓸 수
 있어야 하며 백업과 접근 제어가 필요합니다.
@@ -229,7 +263,7 @@ docker run --rm \
 
 차트 경로: `helm/bot`
 
-차트는 `config.models`, `config.webSearch`, `config.imageGeneration`, `config.imageGenerationModel`과
+차트는 `config.providers`, `config.models`, `config.webSearch`, `config.imageGeneration`, `config.imageGenerationModel`과
 `config.services`를 ConfigMap의 `services.json`에 기록합니다. 예를 들어 아래 values를 적용하면
 모든 서비스가 같은 대화 모델과 웹 검색 설정을 사용하고, Slack에서만 웹 검색을 끕니다.
 
@@ -253,7 +287,10 @@ config:
 기존 배포를 업그레이드할 때는 Secret에 있던 `services.json`에서 일반 설정을 values로 옮기고
 토큰과 비밀번호를 개별 Secret 키로 분리합니다. 외부에서 관리하는 Secret의 값을 바꾼 뒤에는 Pod를 재시작합니다.
 
-AI 공급자 인증은 다음과 같이 관리합니다.
+`config.providers`의 `apiKeyKey`도 서비스와 같은 Secret을 참조합니다. 위 OpenRouter 예시에서는
+Secret에 `OPENROUTER_API_KEY`를 추가합니다. OpenAI 호환 공급자만 사용하면 `auth` 설정은 생략할 수 있습니다.
+
+Codex 인증은 다음과 같이 관리합니다.
 
 - Secret: 인증 파일이 없는 최초 pod에 access/refresh token 쌍을 제공하는 seed
 - PVC의 `/app/data/codex-auth.json`: refresh 후 계속 갱신되는 최신 인증 번들
