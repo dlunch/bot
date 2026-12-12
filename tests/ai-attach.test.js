@@ -1900,14 +1900,14 @@ test("Chat Completions streams text and follows up interleaved file calls by ind
   assert.equal(answer, "Here\nAll done");
   assert.deepEqual(deltas, [["Here", "Here"], ["All", "Here\nAll"], [" done", answer]]);
   assert.deepEqual(warnings.warnCalls.map(([message]) => message), [
-    "[ai] imageGeneration ignored for local provider model=model",
-    "[ai] webSearch ignored for local provider model=model"
+    "[ai] imageGeneration ignored for local provider model=model"
   ]);
   const { url, init } = fetchMock.calls[0];
   assert.equal(url, "http://localhost:8000/v1/chat/completions");
   assert.equal(init.headers.Authorization, undefined);
   const body = JSON.parse(init.body);
   assert.equal(body.reasoning_effort, "medium");
+  assert.deepEqual(body.web_search_options, {});
   assert.deepEqual(body.tools.map((tool) => tool.function.name), ["attach_file"]);
   assert.equal(body.messages[0].role, "system");
   assert.deepEqual(body.messages.slice(1), [

@@ -898,6 +898,7 @@ async function callChatCompletions(entry, context, systemPrompt, onDelta, option
     messages,
     stream: true,
     reasoning_effort: options.reasoningEffort,
+    ...(options.webSearch ? { web_search_options: {} } : {}),
     ...(handleAttachFile ? { tools: [chatAttachFileTool] } : {})
   };
 
@@ -1230,9 +1231,6 @@ export async function createAiResponse(context, options = {}) {
     if (imageGeneration && provider !== "codex") {
       console.warn(`[ai] imageGeneration ignored for ${provider} provider model=${model}`);
     }
-    if (webSearch && providerConfig?.api === "chat-completions") {
-      console.warn(`[ai] webSearch ignored for ${provider} provider model=${model}`);
-    }
 
     let transientRetries = 0;
     for (let attempt = 0; attempt <= emptyRetryCount; attempt++) {
@@ -1253,7 +1251,9 @@ export async function createAiResponse(context, options = {}) {
             onImageEvent
           });
         } else if (providerConfig.api === "chat-completions") {
-          result = await callChatCompletions(entry, context, systemPrompt, wrappedOnDelta, callOptions);
+          result = await callChatCompletions(
+            entry, context, systemPrompt, wrappedOnDelta, { ...callOptions, webSearch }
+          );
         } else {
           result = await callResponses(
             model, context, systemPrompt, wrappedOnDelta, { ...callOptions, provider, webSearch },

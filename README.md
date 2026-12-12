@@ -157,9 +157,10 @@ OpenRouter나 직접 운영하는 서버는 최상위 `providers`에 한 번만 
 
 두 방식 모두 스트리밍, 이미지 입력, 파일 첨부 도구(`attach_file`)를 지원합니다.
 `reasoningEffort`는 Chat Completions에서 `reasoning_effort`로, Responses에서 `reasoning.effort`로 전달됩니다.
-`webSearch`를 켜면 Responses 요청에 [`web_search` 도구](https://developers.openai.com/api/docs/guides/tools-web-search)를 추가합니다.
+`webSearch`를 켜면 Responses 요청에 [`web_search` 도구](https://developers.openai.com/api/docs/guides/tools-web-search)를,
+Chat Completions 요청에 빈 `web_search_options`를 추가합니다.
 [OpenRouter](https://openrouter.ai/docs/api_reference/responses/web-search)처럼 별도 도구 이름을 쓰는 공급자에서는
-표준 도구 지원 여부를 먼저 확인하세요. Chat Completions에서는 웹 검색을 건너뛰고 경고를 한 번 남깁니다.
+표준 방식 지원 여부를 먼저 확인하세요.
 
 ## 3) Slack App 준비
 
