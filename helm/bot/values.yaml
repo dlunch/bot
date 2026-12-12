@@ -40,6 +40,8 @@ affinity: {}
 
 env:
   maxContextBytes: 200000
+  # IANA zone used for the message send times shown to the model.
+  timeZone: Asia/Seoul
   slackStreamUpdateMs: 800
   discordStreamUpdateMs: 800
 

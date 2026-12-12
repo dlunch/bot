@@ -80,6 +80,8 @@ spec:
               value: {{ $authFile | quote }}
             - name: MAX_CONTEXT_BYTES
               value: {{ .Values.env.maxContextBytes | quote }}
+            - name: TZ
+              value: {{ .Values.env.timeZone | quote }}
             - name: SLACK_STREAM_UPDATE_MS
               value: {{ .Values.env.slackStreamUpdateMs | quote }}
             - name: DISCORD_STREAM_UPDATE_MS

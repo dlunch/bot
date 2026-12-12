@@ -841,17 +841,25 @@ test("carries Discord past and current images through to their marked Anthropic 
   assert.equal(providerBody.system.includes("[APP_CONTEXT_PROTOCOL_START]"), true);
   assert.equal(providerBody.system.includes("[APP_ORIGINAL_USER_TURN_FOLLOWS]"), true);
   assert.deepEqual(providerBody.messages[2].content.map((part) => part.type), [
-    "text", "image"
+    "text", "text", "image"
   ]);
   assert.deepEqual(providerBody.messages[4].content.map((part) => part.type), [
-    "text", "image"
+    "text", "text", "image"
   ]);
   assert.equal(
-    providerBody.messages[2].content[1].source.data,
+    providerBody.messages[2].content[0].text,
+    `[APP_USER_TURN_SENT_AT] ${new Date(100)}`
+  );
+  assert.equal(
+    providerBody.messages[4].content[0].text,
+    `[APP_USER_TURN_SENT_AT] ${new Date(200)}`
+  );
+  assert.equal(
+    providerBody.messages[2].content[2].source.data,
     Buffer.from("older-image").toString("base64")
   );
   assert.equal(
-    providerBody.messages[4].content[1].source.data,
+    providerBody.messages[4].content[2].source.data,
     Buffer.from("current-image").toString("base64")
   );
 });

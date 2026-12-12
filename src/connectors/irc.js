@@ -282,7 +282,7 @@ export async function startIrcBot(config, options) {
 
     void enqueueConversation(conversationKey, async () => {
       const userContent = isDirect ? cleanedText : `${senderNick}: ${cleanedText}`;
-      const userMessage = { role: "user", content: userContent };
+      const userMessage = { role: "user", content: userContent, timestamp: Date.now() };
 
       try {
         const rawAnswer = await completeIrcTurn(

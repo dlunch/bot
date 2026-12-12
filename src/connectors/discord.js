@@ -371,7 +371,8 @@ export async function materializeDiscordMessage(message, botUserId) {
   return {
     source: message,
     role,
-    content: finalContent
+    content: finalContent,
+    timestamp: message.createdTimestamp
   };
 }
 
@@ -434,7 +435,7 @@ export async function buildDiscordContext(message, botUserId, maxContextBytes) {
     maxContextBytes,
     (candidate) => materializeDiscordMessage(candidate, botUserId)
   );
-  const context = selected.map(({ role, content }) => ({ role, content }));
+  const context = selected.map(({ role, content, timestamp }) => ({ role, content, timestamp }));
 
   return await attachImagesToUserTurns(
     context,

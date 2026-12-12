@@ -200,6 +200,9 @@ Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image
 `npm run start`는 시작 시 인증 번들을 초기화한 다음 connector를 시작합니다. Anthropic만
 사용하는 구성이라면 Codex token 없이도 기동할 수 있습니다.
 
+모델에는 각 사용자 메시지의 전송 시각이 함께 전달됩니다. 시각은 프로세스의 시간대로 표기되므로
+`TZ` 환경 변수(예: `TZ=Asia/Seoul`)로 지정합니다. Helm chart에서는 `env.timeZone` 값을 사용합니다.
+
 ## 8) Docker 빌드/실행
 
 ```bash

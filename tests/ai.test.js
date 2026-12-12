@@ -253,16 +253,20 @@ for (const provider of ["codex", "anthropic"]) {
 
 const protocolPreamble = "[APP_CONTEXT_PROTOCOL_START]";
 const userTurnDelimiter = "[APP_ORIGINAL_USER_TURN_FOLLOWS]";
+process.env.TZ = "Asia/Seoul";
+const timestamp = Date.UTC(2026, 11, 12, 5, 3, 5);
+const sentAt = "[APP_USER_TURN_SENT_AT] Sat Dec 12 2026 14:03:05 GMT+0900 (Korean Standard Time)";
 
 test("adds a static protocol preamble and assistant delimiter before every original user turn", () => {
   const context = [
-    { role: "user", content: "past text" },
+    { role: "user", content: "past text", timestamp },
     {
       role: "user",
-      content: [{ type: "input_image", image_url: "data:image/png;base64,YQ==" }]
+      content: [{ type: "input_image", image_url: "data:image/png;base64,YQ==" }],
+      timestamp
     },
     { role: "assistant", content: "answer" },
-    { role: "user", content: "current text" }
+    { role: "user", content: "current text", timestamp }
   ];
   Object.freeze(context[1].content[0]);
   Object.freeze(context[1].content);
@@ -274,20 +278,23 @@ test("adds a static protocol preamble and assistant delimiter before every origi
   assert.deepEqual(marked, [
     { role: "user", content: protocolPreamble },
     { role: "assistant", content: userTurnDelimiter },
+    { role: "user", content: sentAt },
     { role: "user", content: "past text" },
     { role: "assistant", content: userTurnDelimiter },
+    { role: "user", content: sentAt },
     {
       role: "user",
       content: [{ type: "input_image", image_url: "data:image/png;base64,YQ==" }]
     },
     { role: "assistant", content: "answer" },
     { role: "assistant", content: userTurnDelimiter },
+    { role: "user", content: sentAt },
     { role: "user", content: "current text" }
   ]);
   assert.notStrictEqual(marked, context);
-  assert.notStrictEqual(marked[4], context[1]);
-  assert.notStrictEqual(marked[4].content, context[1].content);
-  assert.notStrictEqual(marked[4].content[0], context[1].content[0]);
+  assert.notStrictEqual(marked[6], context[1]);
+  assert.notStrictEqual(marked[6].content, context[1].content);
+  assert.notStrictEqual(marked[6].content[0], context[1].content[0]);
 });
 
 test("builds Codex input with standalone assistant delimiters and unchanged canonical content", () => {
@@ -297,41 +304,47 @@ test("builds Codex input with standalone assistant delimiters and unchanged cano
       content: [
         { type: "input_text", text: "past" },
         { type: "input_image", image_url: "data:image/png;base64,YQ==" }
-      ]
+      ],
+      timestamp
     },
     { role: "assistant", content: "answer" },
     {
       role: "user",
-      content: [{ type: "input_image", image_url: "data:image/jpeg;base64,Yg==" }]
+      content: [{ type: "input_image", image_url: "data:image/jpeg;base64,Yg==" }],
+      timestamp
     }
   ];
 
   const result = toResponsesInput(context);
 
   assert.deepEqual(result.map(({ role }) => role), [
-    "user", "assistant", "user", "assistant", "assistant", "user"
+    "user", "assistant", "user", "user", "assistant", "assistant", "user", "user"
   ]);
   assert.equal(result[0].content, protocolPreamble);
   assert.equal(result[1].content, userTurnDelimiter);
-  assert.deepEqual(result[2].content, context[0].content);
-  assert.equal(result[3].content, "answer");
-  assert.equal(result[4].content, userTurnDelimiter);
-  assert.equal(result[5].content[0].image_url, "data:image/jpeg;base64,Yg==");
-  assert.notStrictEqual(result[2].content[1], context[0].content[1]);
+  assert.equal(result[2].content, sentAt);
+  assert.deepEqual(result[3].content, context[0].content);
+  assert.equal(result[4].content, "answer");
+  assert.equal(result[5].content, userTurnDelimiter);
+  assert.equal(result[6].content, sentAt);
+  assert.equal(result[7].content[0].image_url, "data:image/jpeg;base64,Yg==");
+  assert.notStrictEqual(result[3].content[1], context[0].content[1]);
 });
 
 test("coalesces Anthropic messages while keeping the delimiter as the final assistant text block", () => {
   const context = [
     {
       role: "user",
-      content: [{ type: "input_image", image_url: "data:image/png;base64,YQ==" }]
+      content: [{ type: "input_image", image_url: "data:image/png;base64,YQ==" }],
+      timestamp
     },
     {
       role: "user",
       content: [
         { type: "input_text", text: "current" },
         { type: "input_image", image_url: "data:image/webp;base64,Yg==" }
-      ]
+      ],
+      timestamp
     },
     { role: "assistant", content: "answer" }
   ];
@@ -347,6 +360,7 @@ test("coalesces Anthropic messages while keeping the delimiter as the final assi
     {
       role: "user",
       content: [
+        { type: "text", text: sentAt },
         {
           type: "image", source: { type: "base64", media_type: "image/png", data: "YQ==" }
         }
@@ -356,6 +370,7 @@ test("coalesces Anthropic messages while keeping the delimiter as the final assi
     {
       role: "user",
       content: [
+        { type: "text", text: sentAt },
         { type: "text", text: "current" },
         { type: "image", source: { type: "base64", media_type: "image/webp", data: "Yg==" } }
       ]
@@ -367,15 +382,15 @@ test("coalesces Anthropic messages while keeping the delimiter as the final assi
       ]
     }
   ]);
-  assert.notStrictEqual(result[2].content[0], context[0].content[0]);
-  assert.notStrictEqual(result[2].content[0].source, context[0].content[0]);
+  assert.notStrictEqual(result[2].content[1], context[0].content[0]);
+  assert.notStrictEqual(result[2].content[1].source, context[0].content[0]);
 });
 
 test("coalesces a real Anthropic assistant turn with the following structural delimiter", () => {
   const result = toAnthropicMessages([
-    { role: "user", content: "past" },
+    { role: "user", content: "past", timestamp },
     { role: "assistant", content: "answer" },
-    { role: "user", content: "current" }
+    { role: "user", content: "current", timestamp }
   ]);
 
   assert.deepEqual(result[3], {
@@ -387,7 +402,7 @@ test("coalesces a real Anthropic assistant turn with the following structural de
   });
   assert.deepEqual(result[4], {
     role: "user",
-    content: [{ type: "text", text: "current" }]
+    content: [{ type: "text", text: sentAt }, { type: "text", text: "current" }]
   });
 });
 

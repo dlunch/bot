@@ -717,23 +717,25 @@ test("carries Slack past and current images through to their delimited Codex req
   await createAiResponse(context, { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 });
 
   assert.deepEqual(providerBody.input.map(({ role }) => role), [
-    "user", "assistant", "user", "assistant", "user"
+    "user", "assistant", "user", "user", "assistant", "user", "user"
   ]);
   assert.equal(providerBody.input[0].content, "[APP_CONTEXT_PROTOCOL_START]");
   assert.equal(providerBody.input[1].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
-  assert.equal(providerBody.input[3].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
-  assert.deepEqual(providerBody.input[2].content.map((part) => part.type), [
+  assert.equal(providerBody.input[2].content, `[APP_USER_TURN_SENT_AT] ${new Date(100_000)}`);
+  assert.equal(providerBody.input[4].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
+  assert.equal(providerBody.input[5].content, `[APP_USER_TURN_SENT_AT] ${new Date(200_000)}`);
+  assert.deepEqual(providerBody.input[3].content.map((part) => part.type), [
     "input_text", "input_image"
   ]);
-  assert.deepEqual(providerBody.input[4].content.map((part) => part.type), [
+  assert.deepEqual(providerBody.input[6].content.map((part) => part.type), [
     "input_text", "input_image"
   ]);
   assert.equal(
-    providerBody.input[2].content[1].image_url,
+    providerBody.input[3].content[1].image_url,
     `data:image/png;base64,${Buffer.from("older-image").toString("base64")}`
   );
   assert.equal(
-    providerBody.input[4].content[1].image_url,
+    providerBody.input[6].content[1].image_url,
     `data:image/png;base64,${Buffer.from("current-image").toString("base64")}`
   );
 });

@@ -296,7 +296,8 @@ export async function materializeSlackMessage(message, botUserId, botToken) {
   return {
     source: message,
     role,
-    content: finalContent
+    content: finalContent,
+    timestamp: Number(message.ts) * 1000
   };
 }
 
@@ -361,7 +362,7 @@ export async function buildSlackContext(client, event, options) {
       maxContextBytes,
       (message) => materializeSlackMessage(message, botUserId, botToken)
     );
-    const context = selected.map(({ role, content }) => ({ role, content }));
+    const context = selected.map(({ role, content, timestamp }) => ({ role, content, timestamp }));
     return await attachImagesToUserTurns(
       context,
       selected.map(({ source }) => source),
@@ -389,7 +390,7 @@ export async function buildSlackContext(client, event, options) {
     maxContextBytes,
     (message) => materializeSlackMessage(message, botUserId, botToken)
   );
-  const context = selected.map(({ role, content }) => ({ role, content }));
+  const context = selected.map(({ role, content, timestamp }) => ({ role, content, timestamp }));
   return await attachImagesToUserTurns(
     context,
     selected.map(({ source }) => source),

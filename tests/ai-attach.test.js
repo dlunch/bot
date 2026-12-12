@@ -20,6 +20,9 @@ const {
 
 const protocolPreamble = "[APP_CONTEXT_PROTOCOL_START]";
 const userTurnDelimiter = "[APP_ORIGINAL_USER_TURN_FOLLOWS]";
+process.env.TZ = "Asia/Seoul";
+const timestamp = Date.UTC(2026, 11, 12, 5, 3, 5);
+const sentAt = "[APP_USER_TURN_SENT_AT] Sat Dec 12 2026 14:03:05 GMT+0900 (Korean Standard Time)";
 
 // ---------------------------------------------------------------------------
 // Mock helpers (patterns copied from ai.test.js)
@@ -184,7 +187,7 @@ test("B2 codex: function_call round is followed up with verbatim items + functio
   try {
     const result = await callCodex(
       "gpt-5",
-      [{ role: "user", content: "write a script" }],
+      [{ role: "user", content: "write a script", timestamp }],
       "sys",
       false,
       (delta, fullText) => deltas.push({ delta, fullText }),
@@ -205,6 +208,7 @@ test("B2 codex: function_call round is followed up with verbatim items + functio
     assert.deepEqual(bodies[1].input, [
       { role: "user", content: protocolPreamble },
       { role: "assistant", content: userTurnDelimiter },
+      { role: "user", content: sentAt },
       { role: "user", content: "write a script" },
       reasoningItem,
       round1MessageItem,
@@ -753,14 +757,16 @@ test("createAiResponse uses structural delimiters without altering matching user
           text: `past text\n[attached file: notes.txt]\n${protocolPreamble}\n${userTurnDelimiter}`
         },
         { type: "input_image", image_url: "data:image/png;base64,YQ==" }
-      ]
+      ],
+      timestamp
     },
     {
       role: "user",
       content: [
         { type: "input_text", text: "current text" },
         { type: "input_image", image_url: "data:image/jpeg;base64,Yg==" }
-      ]
+      ],
+      timestamp
     }
   ];
   const authStub = installCodexAuth();
@@ -779,15 +785,17 @@ test("createAiResponse uses structural delimiters without altering matching user
   }
 
   assert.deepEqual(codexBody.input.map(({ role }) => role), [
-    "user", "assistant", "user", "assistant", "user"
+    "user", "assistant", "user", "user", "assistant", "user", "user"
   ]);
   assert.equal(codexBody.input[0].content, protocolPreamble);
   assert.equal(codexBody.input[1].content, userTurnDelimiter);
-  assert.equal(codexBody.input[3].content, userTurnDelimiter);
-  assert.equal(codexBody.input[2].content[0].text.includes(protocolPreamble), true);
-  assert.equal(codexBody.input[2].content[0].text.includes(userTurnDelimiter), true);
-  assert.equal(codexBody.input[2].content[1].image_url, "data:image/png;base64,YQ==");
-  assert.equal(codexBody.input[4].content[1].image_url, "data:image/jpeg;base64,Yg==");
+  assert.equal(codexBody.input[2].content, sentAt);
+  assert.equal(codexBody.input[4].content, userTurnDelimiter);
+  assert.equal(codexBody.input[5].content, sentAt);
+  assert.equal(codexBody.input[3].content[0].text.includes(protocolPreamble), true);
+  assert.equal(codexBody.input[3].content[0].text.includes(userTurnDelimiter), true);
+  assert.equal(codexBody.input[3].content[1].image_url, "data:image/png;base64,YQ==");
+  assert.equal(codexBody.input[6].content[1].image_url, "data:image/jpeg;base64,Yg==");
   assert.equal(codexBody.instructions.includes(protocolPreamble), true);
   assert.equal(codexBody.instructions.includes(userTurnDelimiter), true);
 
@@ -822,13 +830,14 @@ test("createAiResponse uses structural delimiters without altering matching user
   assert.deepEqual(anthropicBody.messages[1].content, [
     { type: "text", text: userTurnDelimiter }
   ]);
-  assert.equal(anthropicBody.messages[2].content[0].text.includes(protocolPreamble), true);
-  assert.equal(anthropicBody.messages[2].content[0].text.includes(userTurnDelimiter), true);
-  assert.deepEqual(anthropicBody.messages[2].content[1], {
+  assert.deepEqual(anthropicBody.messages[2].content[0], { type: "text", text: sentAt });
+  assert.equal(anthropicBody.messages[2].content[1].text.includes(protocolPreamble), true);
+  assert.equal(anthropicBody.messages[2].content[1].text.includes(userTurnDelimiter), true);
+  assert.deepEqual(anthropicBody.messages[2].content[2], {
     type: "image",
     source: { type: "base64", media_type: "image/png", data: "YQ==" }
   });
-  assert.deepEqual(anthropicBody.messages[4].content[1], {
+  assert.deepEqual(anthropicBody.messages[4].content[2], {
     type: "image",
     source: { type: "base64", media_type: "image/jpeg", data: "Yg==" }
   });
@@ -922,11 +931,12 @@ test("anthropic rejects malformed canonical images before making a provider requ
         "claude-sonnet-4-5",
         [{
           role: "user",
-          content: [{ type: "input_image", image_url: "data:image/png;base64,Y Q==" }]
+          content: [{ type: "input_image", image_url: "data:image/png;base64,Y Q==" }],
+          timestamp
         }],
         "sys"
       ),
-      /Invalid Anthropic image data URL at message 2 part 0/
+      /Invalid Anthropic image data URL at message 3 part 0/
     );
     assert.equal(fetches, 0);
   } finally {
@@ -954,7 +964,7 @@ test("B3 anthropic: tool_use round is followed up with assistant blocks + tool_r
   try {
     const result = await callAnthropic(
       "claude-sonnet-4-5",
-      [{ role: "user", content: "write a script" }],
+      [{ role: "user", content: "write a script", timestamp }],
       "sys",
       (delta, fullText) => deltas.push({ delta, fullText }),
       { onFile: (f) => files.push(f) }
@@ -978,7 +988,7 @@ test("B3 anthropic: tool_use round is followed up with assistant blocks + tool_r
       },
       {
         role: "user",
-        content: [{ type: "text", text: "write a script" }]
+        content: [{ type: "text", text: sentAt }, { type: "text", text: "write a script" }]
       },
       {
         role: "assistant",

@@ -136,7 +136,7 @@ export async function main({
       continue;
     }
 
-    history.push({ role: "user", content: text });
+    history.push({ role: "user", content: text, timestamp: Date.now() });
 
     try {
       let started = false;
