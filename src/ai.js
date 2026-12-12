@@ -21,7 +21,7 @@ const codexDebugResponseHeaderNames = new Set([
 
 const anthropicEndpoint = "https://api.anthropic.com/v1/messages";
 const anthropicVersion = "2023-06-01";
-const anthropicDefaultMaxTokens = 16384;
+const anthropicDefaultMaxTokens = 64000;
 const aiIdleTimeoutMs = 300_000;
 
 const defaultSystemPrompt = "You are a concise and helpful assistant. Continue the conversation naturally using the context.";
@@ -74,6 +74,9 @@ const anthropicAttachFileTool = {
   description: attachFileDescription,
   input_schema: attachFileSchema
 };
+// The basic variant is accepted by every model generation and runs without a
+// code-execution container that would have to be carried across tool rounds.
+const anthropicWebSearchTool = { type: "web_search_20250305", name: "web_search" };
 
 const maxAttachFilesPerResponse = 5;
 const maxAttachFileBytes = 1024 * 1024;
@@ -548,16 +551,22 @@ async function parseCodexSseStream(stream, onDelta, itemCollector, onFileEvent) 
 async function parseAnthropicSseStream(stream, onDelta, blockCollector, onFileEvent) {
   let deltaText = "";
   let completed = false;
+  // Kept beside the blocks, which are re-sent to the API exactly as received.
+  const partialJson = [];
 
   const handleEvent = async (event) => {
     if (event.type === "error") throw new Error("Anthropic stream failed (error)");
     if (
       blockCollector &&
       event?.type === "content_block_start" &&
-      event.content_block?.type === "tool_use" &&
+      event.content_block &&
       Number.isInteger(event.index)
     ) {
-      if (event.content_block.name === attachFileToolName && typeof onFileEvent === "function") {
+      if (
+        event.content_block.type === "tool_use" &&
+        event.content_block.name === attachFileToolName &&
+        typeof onFileEvent === "function"
+      ) {
         try {
           await onFileEvent({
             type: event.type,
@@ -568,21 +577,28 @@ async function parseAnthropicSseStream(stream, onDelta, blockCollector, onFileEv
           console.error(`[ai][file] onFileEvent callback threw type=${event.type}`, cbErr);
         }
       }
-      blockCollector.blocks[event.index] = {
-        type: "tool_use",
-        id: event.content_block.id,
-        name: event.content_block.name,
-        partialJson: ""
-      };
+      blockCollector.blocks[event.index] = { ...event.content_block };
       return;
     }
 
-    if (event?.type === "content_block_delta" && event.delta?.type === "input_json_delta") {
-      const block = Number.isInteger(event.index) ? blockCollector?.blocks[event.index] : undefined;
-      if (block?.type === "tool_use" && typeof event.delta.partial_json === "string") {
-        block.partialJson += event.delta.partial_json;
+    const collected = Number.isInteger(event.index) ? blockCollector?.blocks[event.index] : undefined;
+    if (collected && event.type === "content_block_delta") {
+      if (event.delta?.type === "input_json_delta") {
+        partialJson[event.index] = (partialJson[event.index] ?? "") + event.delta.partial_json;
+        return;
       }
-      return;
+      if (event.delta?.type === "thinking_delta") {
+        collected.thinking += event.delta.thinking;
+        return;
+      }
+      if (event.delta?.type === "signature_delta") {
+        collected.signature = event.delta.signature;
+        return;
+      }
+      if (event.delta?.type === "citations_delta") {
+        (collected.citations ??= []).push(event.delta.citation);
+        return;
+      }
     }
 
     if (event?.delta?.type === "text_delta" && typeof event.delta.text === "string") {
@@ -599,13 +615,13 @@ async function parseAnthropicSseStream(stream, onDelta, blockCollector, onFileEv
       return;
     }
 
-    if (event?.type === "content_block_stop" && blockCollector && Number.isInteger(event.index)) {
-      const block = blockCollector.blocks[event.index];
-      if (block?.type === "tool_use") {
+    if (event?.type === "content_block_stop") {
+      if (collected?.type === "tool_use" || collected?.type === "server_tool_use") {
         try {
-          block.input = JSON.parse(block.partialJson || "{}");
+          collected.input = JSON.parse(partialJson[event.index] || "{}");
         } catch {
-          block.parseError = true;
+          collected.input = {};
+          blockCollector.invalidInputIds.add(collected.id);
         }
       }
       return;
@@ -845,6 +861,13 @@ async function callAnthropic(model, context, systemPrompt, onDelta, options = {}
   const onFileEvent =
     typeof options?.onFileEvent === "function" ? options.onFileEvent : undefined;
   const handleAttachFile = onFile ? createAttachFileHandler(onFile) : undefined;
+  const tools = [];
+  if (options.webSearch) {
+    tools.push(anthropicWebSearchTool);
+  }
+  if (handleAttachFile) {
+    tools.push(anthropicAttachFileTool);
+  }
 
   let messages = toAnthropicMessages(context);
 
@@ -865,7 +888,7 @@ async function callAnthropic(model, context, systemPrompt, onDelta, options = {}
   };
 
   for (let round = 0; ; round++) {
-    const collector = handleAttachFile ? { blocks: [], stopReason: undefined } : undefined;
+    const collector = { blocks: [], stopReason: undefined, invalidInputIds: new Set() };
     const lenBefore = cumulativeText.length;
     let roundText;
 
@@ -883,7 +906,10 @@ async function callAnthropic(model, context, systemPrompt, onDelta, options = {}
           messages,
           max_tokens: anthropicDefaultMaxTokens,
           stream: true,
-          ...(handleAttachFile ? { tools: [anthropicAttachFileTool] } : {})
+          ...(options.reasoningEffort !== undefined
+            ? { output_config: { effort: options.reasoningEffort } }
+            : {}),
+          ...(tools.length ? { tools } : {})
         })
       });
 
@@ -925,9 +951,13 @@ async function callAnthropic(model, context, systemPrompt, onDelta, options = {}
       }
     } catch (err) {
       if (round > 0) {
-        console.warn(`[ai] attach_file follow-up round ${round + 1} failed`, err);
+        console.warn(`[ai] tool follow-up round ${round + 1} failed`, err);
       }
       throw err;
+    }
+
+    if (collector.stopReason === "refusal") {
+      throw new Error(`Anthropic refused the request (model=${model})`);
     }
 
     if (cumulativeText.length === lenBefore && roundText) {
@@ -936,32 +966,28 @@ async function callAnthropic(model, context, systemPrompt, onDelta, options = {}
         : roundText;
     }
 
-    const toolUses = (collector?.blocks || []).filter((b) => b?.type === "tool_use");
-    if (!handleAttachFile || collector?.stopReason !== "tool_use" || toolUses.length === 0) {
+    // A paused server-tool turn resumes when its content is sent back as is.
+    const paused = collector.stopReason === "pause_turn";
+    const toolUses = collector.stopReason === "tool_use"
+      ? collector.blocks.filter((b) => b?.type === "tool_use")
+      : [];
+    if (!paused && toolUses.length === 0) {
       return cumulativeText;
     }
     if (round >= maxToolRounds) {
-      console.warn(`[ai] attach_file tool round limit reached (${maxToolRounds}), stopping loop`);
+      console.warn(`[ai] tool round limit reached (${maxToolRounds}), stopping loop`);
       return cumulativeText;
     }
 
-    // blocks is index-assigned and may be sparse — skip holes explicitly.
-    const assistantContent = [];
-    for (const b of collector.blocks) {
-      if (!b) {
-        continue;
-      }
-      if (b.type === "text" && b.text.trim()) {
-        assistantContent.push({ type: "text", text: b.text });
-      }
-      if (b.type === "tool_use") {
-        assistantContent.push({ type: "tool_use", id: b.id, name: b.name, input: b.input ?? {} });
-      }
-    }
+    // Thinking signatures and server tool results are only valid unchanged.
+    // blocks is index-assigned and may be sparse, and the API rejects blank text.
+    const assistantContent = collector.blocks.filter(
+      (b) => b && (b.type !== "text" || b.text.trim())
+    );
 
     const toolResults = [];
     for (const tu of toolUses) {
-      const result = tu.parseError
+      const result = collector.invalidInputIds.has(tu.id)
         ? { output: "Error: could not parse tool input JSON", isError: true }
         : tu.name === attachFileToolName
           ? await handleAttachFile(tu.input)
@@ -977,9 +1003,11 @@ async function callAnthropic(model, context, systemPrompt, onDelta, options = {}
     messages = [
       ...messages,
       { role: "assistant", content: assistantContent },
-      { role: "user", content: toolResults }
+      ...(paused ? [] : [{ role: "user", content: toolResults }])
     ];
-    needSeparator = true;
+    if (!paused) {
+      needSeparator = true;
+    }
   }
 }
 
@@ -1084,6 +1112,8 @@ export async function createAiResponse(context, options = {}) {
       try {
         const result = provider === "anthropic"
           ? await callAnthropic(model, context, systemPrompt, wrappedOnDelta, {
+              webSearch,
+              reasoningEffort: options.reasoningEffort,
               onFile: wrappedOnFile,
               onFileEvent
             })

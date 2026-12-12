@@ -115,12 +115,16 @@ Slack, Discord, IRC, CLI는 `models`, `webSearch`, `imageGeneration`, `imageGene
 예를 들어 `botTokenKey: SLACK_MAIN_BOT_TOKEN`은 `BOT_CREDENTIAL_SLACK_MAIN_BOT_TOKEN`을 읽습니다.
 IRC에는 `server`, `nick`, `channels`도 필요합니다. `systemPrompt`는 서비스별로 지정합니다.
 
-CLI와 Slack/Discord/IRC의 각 설정에 `"reasoningEffort": "high"`를 추가하면 Codex 요청의
-`reasoning.effort`로 전달됩니다. 생략하면 모델 기본값을 사용하며, Anthropic 요청에는
-적용하지 않습니다. 설정값은 `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` 중
+`webSearch`를 켜면 Codex 요청에는 `web_search` 도구가, Anthropic 요청에는 웹 검색 서버 도구
+(`web_search_20250305`)가 추가됩니다.
+
+CLI와 Slack/Discord/IRC의 각 설정에 `"reasoningEffort": "high"`를 추가하면 Codex 요청에는
+`reasoning.effort`로, Anthropic 요청에는 `output_config.effort`로 전달됩니다. 생략하면 모델
+기본값을 사용합니다. 설정값은 `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` 중
 하나여야 합니다. 실제 지원값은 모델마다 다르므로 fallback용 `models` 배열을 사용하는 경우
-각 Codex 모델이 지원하는 값을 선택하세요. 지원값과 기본값은
-[OpenAI 공식 문서](https://developers.openai.com/api/docs/guides/reasoning)를 참고하세요.
+모든 모델이 지원하는 값을 선택하세요. 지원값과 기본값은
+[OpenAI 공식 문서](https://developers.openai.com/api/docs/guides/reasoning)와
+[Anthropic 공식 문서](https://platform.claude.com/docs/en/build-with-claude/effort)를 참고하세요.
 Helm에서도 `config.services.slack[]`, `discord[]`, `irc[]`의 각 항목에 같은 필드를 넣습니다.
 
 ## 3) Slack App 준비

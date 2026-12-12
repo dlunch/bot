@@ -1168,6 +1168,159 @@ test("B3 anthropic: without onFile the request body has no tools field", async (
   }
 });
 
+test("anthropic request carries web search and reasoning effort settings", async () => {
+  const keyStub = installAnthropicKey();
+  const bodies = [];
+  const fetchMock = installFetchMock(
+    makeAnthropicFetchHandler((url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return sseEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } });
+    })
+  );
+
+  try {
+    await callAnthropic(
+      "claude-opus-5-5",
+      [{ role: "user", content: "hi" }],
+      "sys",
+      undefined,
+      { webSearch: true, reasoningEffort: "low" }
+    );
+    assert.deepEqual(bodies[0].tools, [{ type: "web_search_20250305", name: "web_search" }]);
+    assert.deepEqual(bodies[0].output_config, { effort: "low" });
+  } finally {
+    fetchMock.restore();
+    keyStub.restore();
+  }
+});
+
+test("anthropic paused turn resumes with its thinking and server tool blocks replayed unchanged", async () => {
+  const keyStub = installAnthropicKey();
+  const searchResult = {
+    type: "web_search_tool_result",
+    tool_use_id: "srvtoolu_1",
+    content: [
+      { type: "web_search_result", url: "https://example.com", title: "Example", encrypted_content: "enc" }
+    ]
+  };
+  const citation = {
+    type: "web_search_result_location",
+    url: "https://example.com",
+    title: "Example",
+    encrypted_index: "idx",
+    cited_text: "it"
+  };
+  const bodies = [];
+  const fetchMock = installFetchMock(
+    makeAnthropicFetchHandler((url, init) => {
+      bodies.push(JSON.parse(init.body));
+      if (bodies.length === 1) {
+        return (
+          sseEvent({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }) +
+          sseEvent({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig-1" } }) +
+          sseEvent({ type: "content_block_stop", index: 0 }) +
+          sseEvent({ type: "content_block_start", index: 1, content_block: { type: "text", text: "" } }) +
+          sseEvent({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Searching." } }) +
+          sseEvent({ type: "content_block_stop", index: 1 }) +
+          sseEvent({
+            type: "content_block_start",
+            index: 2,
+            content_block: { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: {} }
+          }) +
+          sseEvent({ type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "" } }) +
+          sseEvent({ type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: '{"query":"node"}' } }) +
+          sseEvent({ type: "content_block_stop", index: 2 }) +
+          sseEvent({ type: "content_block_start", index: 3, content_block: searchResult }) +
+          sseEvent({ type: "content_block_stop", index: 3 }) +
+          sseEvent({ type: "message_delta", delta: { stop_reason: "pause_turn" } })
+        );
+      }
+      if (bodies.length === 2) {
+        return (
+          sseEvent({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) +
+          sseEvent({ type: "content_block_delta", index: 0, delta: { type: "citations_delta", citation } }) +
+          sseEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: " Found it." } }) +
+          sseEvent({ type: "content_block_stop", index: 0 }) +
+          sseEvent({
+            type: "content_block_start",
+            index: 1,
+            content_block: { type: "tool_use", id: "toolu_1", name: "attach_file", input: {} }
+          }) +
+          sseEvent({
+            type: "content_block_delta",
+            index: 1,
+            delta: { type: "input_json_delta", partial_json: '{"filename":"a.txt","content":"x"}' }
+          }) +
+          sseEvent({ type: "content_block_stop", index: 1 }) +
+          sseEvent({ type: "message_delta", delta: { stop_reason: "tool_use" } })
+        );
+      }
+      return sseEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } });
+    })
+  );
+
+  try {
+    const result = await callAnthropic(
+      "claude-opus-5-5",
+      [{ role: "user", content: "search" }],
+      "sys",
+      undefined,
+      { webSearch: true, onFile: () => {} }
+    );
+
+    assert.equal(result, "Searching. Found it.");
+    assert.equal(bodies.length, 3);
+    assert.deepEqual(bodies[2].messages.slice(bodies[0].messages.length), [
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "", signature: "sig-1" },
+          { type: "text", text: "Searching." },
+          { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "node" } },
+          searchResult
+        ]
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: " Found it.", citations: [citation] },
+          { type: "tool_use", id: "toolu_1", name: "attach_file", input: { filename: "a.txt", content: "x" } }
+        ]
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_1",
+            content: 'File "a.txt" attached and delivered to the user.'
+          }
+        ]
+      }
+    ]);
+  } finally {
+    fetchMock.restore();
+    keyStub.restore();
+  }
+});
+
+test("anthropic refusal is reported as an error", async () => {
+  const keyStub = installAnthropicKey();
+  const fetchMock = installFetchMock(
+    makeAnthropicFetchHandler(() => sseEvent({ type: "message_delta", delta: { stop_reason: "refusal" } }))
+  );
+
+  try {
+    await assert.rejects(
+      callAnthropic("claude-opus-5-5", [{ role: "user", content: "hi" }], "sys"),
+      { message: "Anthropic refused the request (model=claude-opus-5-5)" }
+    );
+  } finally {
+    fetchMock.restore();
+    keyStub.restore();
+  }
+});
+
 test("Anthropic follow-up EOF reports failure without retrying after file output", async () => {
   const keyStub = installAnthropicKey();
   let calls = 0;
