@@ -1837,8 +1837,7 @@ test("a Responses provider streams and replays tool calls without Codex credenti
   });
   assert.equal(answer, "Here is the script.\nDone");
   assert.deepEqual(files, [attachArgs]);
-  assert.equal(warnings.warnCalls.length, 1);
-  assert.match(warnings.warnCalls[0][0], /imageGeneration ignored for remote/);
+  assert.deepEqual(warnings.warnCalls, []);
   for (const { url, init } of fetchMock.calls) {
     assert.equal(url, "https://example.org/v1/responses");
     assert.deepEqual(init.headers, {
@@ -1848,7 +1847,9 @@ test("a Responses provider streams and replays tool calls without Codex credenti
     assert.equal(body.prompt_cache_key, undefined);
     assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
     assert.deepEqual(body.reasoning, { effort: "high" });
-    assert.deepEqual(body.tools.map((tool) => tool.name || tool.type), ["web_search", "attach_file"]);
+    assert.deepEqual(
+      body.tools.map((tool) => tool.name || tool.type), ["web_search", "generate_image", "attach_file"]
+    );
   }
   const [first, second] = fetchMock.calls.map(({ init }) => JSON.parse(init.body));
   assert.deepEqual(first.input.at(-1).content, content);
@@ -1899,16 +1900,14 @@ test("Chat Completions streams text and follows up interleaved file calls by ind
   assert.deepEqual(events, ["call_0", "call_1"]);
   assert.equal(answer, "Here\nAll done");
   assert.deepEqual(deltas, [["Here", "Here"], ["All", "Here\nAll"], [" done", answer]]);
-  assert.deepEqual(warnings.warnCalls.map(([message]) => message), [
-    "[ai] imageGeneration ignored for local provider model=model"
-  ]);
+  assert.deepEqual(warnings.warnCalls, []);
   const { url, init } = fetchMock.calls[0];
   assert.equal(url, "http://localhost:8000/v1/chat/completions");
   assert.equal(init.headers.Authorization, undefined);
   const body = JSON.parse(init.body);
   assert.equal(body.reasoning_effort, "medium");
   assert.deepEqual(body.web_search_options, {});
-  assert.deepEqual(body.tools.map((tool) => tool.function.name), ["attach_file"]);
+  assert.deepEqual(body.tools.map((tool) => tool.function.name), ["generate_image", "attach_file"]);
   assert.equal(body.messages[0].role, "system");
   assert.deepEqual(body.messages.slice(1), [
     { role: "user", content: protocolPreamble },
@@ -1921,6 +1920,46 @@ test("Chat Completions streams text and follows up interleaved file calls by ind
     ...expected.map(({ filename }, index) => ({
       role: "tool", tool_call_id: calls[index].id, content: `File "${filename}" attached and delivered to the user.`
     }))
+  ]);
+});
+
+test("Chat Completions generates images through the provider's images endpoint", async (t) => {
+  const providerConfig = { api: "chat-completions", baseUrl: "http://localhost:8000/v1", apiKey: "test-key" };
+  const call = {
+    id: "call_image", type: "function",
+    function: { name: "generate_image", arguments: JSON.stringify({ prompt: "a cat" }) }
+  };
+  const fetchMock = installFetchMock((url) => {
+    if (url.endsWith("/images/generations")) return Response.json({ data: [{ b64_json: HELLO_B64 }] });
+    const first = fetchMock.calls.length === 1;
+    return new Response(sseEvent({ choices: [{
+      delta: first ? { tool_calls: [{ index: 0, ...call }] } : { content: "Done" },
+      finish_reason: first ? "tool_calls" : "stop"
+    }] }));
+  });
+  t.after(fetchMock.restore);
+  const images = [];
+  const answer = await createAiResponse([{ role: "user", content: "draw", timestamp }], {
+    models: [{ provider: "local", name: "model", providerConfig }],
+    imageGeneration: true, imageGenerationModel: "image-model",
+    onImage: (buffer, meta) => images.push([buffer.toString("base64"), meta.format])
+  });
+  assert.equal(answer, "Done");
+  assert.deepEqual(images, [[HELLO_B64, "png"]]);
+  const [, imageRequest, followUp] = fetchMock.calls;
+  assert.equal(imageRequest.url, "http://localhost:8000/v1/images/generations");
+  assert.deepEqual(imageRequest.init.headers, {
+    "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer test-key"
+  });
+  assert.deepEqual(JSON.parse(imageRequest.init.body), {
+    prompt: "a cat", model: "image-model", quality: "auto", size: "auto", background: "opaque"
+  });
+  assert.deepEqual(JSON.parse(followUp.init.body).messages.slice(-2), [
+    { role: "assistant", content: null, tool_calls: [call] },
+    {
+      role: "tool", tool_call_id: "call_image",
+      content: "Image generated and queued for delivery. Do not embed it again in the reply."
+    }
   ]);
 });
 

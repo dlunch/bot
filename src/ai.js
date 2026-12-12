@@ -69,6 +69,14 @@ const attachFileFunction = {
 };
 const responsesAttachFileTool = { type: "function", ...attachFileFunction, strict: false };
 const chatAttachFileTool = { type: "function", function: attachFileFunction };
+const chatImageGenerationTool = {
+  type: "function",
+  function: {
+    name: imageGenerationTool.name,
+    description: imageGenerationTool.description,
+    parameters: imageGenerationTool.parameters
+  }
+};
 const anthropicAttachFileTool = {
   name: attachFileToolName,
   description: attachFileDescription,
@@ -684,7 +692,7 @@ async function requestOpenAiCompatible({ provider, providerConfig }, path, body)
   const { baseUrl, apiKey } = providerConfig;
   const headers = {
     "Content-Type": "application/json",
-    Accept: "text/event-stream"
+    Accept: path.startsWith("images/") ? "application/json" : "text/event-stream"
   };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const res = await requestAiResponse(`${baseUrl}/${path}`, {
@@ -741,10 +749,14 @@ async function callCodex(model, context, systemPrompt, webSearch, onDelta, optio
     return res;
   };
 
-  return callResponses(model, context, systemPrompt, onDelta, { ...options, webSearch }, request);
+  const imageTurnId = options.imageGeneration === true ? randomUUID() : undefined;
+  return callResponses(
+    model, context, systemPrompt, onDelta, { ...options, webSearch }, request,
+    (path, body) => requestCodex(path, body, imageTurnId)
+  );
 }
 
-async function callResponses(model, context, systemPrompt, onDelta, options, request) {
+async function callResponses(model, context, systemPrompt, onDelta, options, request, requestImage) {
   const imageGeneration = options?.imageGeneration === true;
   const onImage = typeof options?.onImage === "function" ? options.onImage : undefined;
   const onImageEvent =
@@ -765,7 +777,6 @@ async function callResponses(model, context, systemPrompt, onDelta, options, req
   }
   const handleAttachFile = onFile ? createAttachFileHandler(onFile) : undefined;
   const hasFunctionTools = Boolean(handleAttachFile || imageGeneration);
-  const imageTurnId = imageGeneration ? randomUUID() : undefined;
 
   let input = toResponsesInput(context);
   // Single source of truth for text across tool rounds. Deltas and delta-less
@@ -865,7 +876,7 @@ async function callResponses(model, context, systemPrompt, onDelta, options, req
                       console.error("[ai][image] onImageEvent callback threw", error);
                     }
                   }
-                  return requestCodex(path, body, imageTurnId);
+                  return requestImage(path, body);
                 },
                 onImage
               })
@@ -893,13 +904,20 @@ async function callChatCompletions(entry, context, systemPrompt, onDelta, option
   messages.unshift({ role: "system", content: systemPrompt });
 
   const handleAttachFile = options.onFile ? createAttachFileHandler(options.onFile) : undefined;
+  const tools = [];
+  if (options.imageGeneration) {
+    tools.push(chatImageGenerationTool);
+  }
+  if (handleAttachFile) {
+    tools.push(chatAttachFileTool);
+  }
   const body = {
     model,
     messages,
     stream: true,
     reasoning_effort: options.reasoningEffort,
     ...(options.webSearch ? { web_search_options: {} } : {}),
-    ...(handleAttachFile ? { tools: [chatAttachFileTool] } : {})
+    ...(tools.length ? { tools } : {})
   };
 
   let cumulativeText = "";
@@ -966,8 +984,21 @@ async function callChatCompletions(entry, context, systemPrompt, onDelta, option
     for (const call of calls.values()) {
       const result = call.function.name === attachFileToolName && handleAttachFile
         ? await handleAttachFile(call.function.arguments)
-        : { output: `Error: unknown tool ${call.function.name}` };
-      messages.push({ role: "tool", tool_call_id: call.id, content: result.output });
+        : call.function.name === imageGenerationTool.name && options.imageGeneration
+          ? await executeImageGeneration(call.function.arguments, context, call.id, {
+              model: options.imageGenerationModel,
+              request: async (path, imageBody) => {
+                await options.onImageEvent({
+                  type: "image_generation.started", itemId: call.id, callId: call.id
+                });
+                return (await requestOpenAiCompatible(entry, path, imageBody)).json();
+              },
+              onImage: options.onImage
+            })
+          : { output: `Error: unknown tool ${call.function.name}` };
+      // Chat tool results are text; the image itself reaches the user through onImage.
+      const content = Array.isArray(result.output) ? result.output.at(-1).text : result.output;
+      messages.push({ role: "tool", tool_call_id: call.id, content });
     }
   }
 }
@@ -1220,7 +1251,12 @@ export async function createAiResponse(context, options = {}) {
     : 2;
 
   const callOptions = {
+    webSearch,
     reasoningEffort: options.reasoningEffort,
+    imageGeneration,
+    imageGenerationModel: options.imageGenerationModel,
+    onImage: wrappedOnImage,
+    onImageEvent,
     onFile: wrappedOnFile,
     onFileEvent
   };
@@ -1228,8 +1264,10 @@ export async function createAiResponse(context, options = {}) {
     const { provider, name: model, providerConfig } = entry;
     let movedToNextModel = false;
 
-    if (imageGeneration && provider !== "codex") {
-      console.warn(`[ai] imageGeneration ignored for ${provider} provider model=${model}`);
+    if (imageGeneration && provider === "anthropic") {
+      console.warn(
+        `[ai] imageGeneration ignored for anthropic provider model=${model}`
+      );
     }
 
     let transientRetries = 0;
@@ -1241,23 +1279,16 @@ export async function createAiResponse(context, options = {}) {
       try {
         let result;
         if (provider === "anthropic") {
-          result = await callAnthropic(model, context, systemPrompt, wrappedOnDelta, { ...callOptions, webSearch });
+          result = await callAnthropic(model, context, systemPrompt, wrappedOnDelta, callOptions);
         } else if (provider === "codex") {
-          result = await callCodex(model, context, systemPrompt, webSearch, wrappedOnDelta, {
-            ...callOptions,
-            imageGeneration,
-            imageGenerationModel: options.imageGenerationModel,
-            onImage: wrappedOnImage,
-            onImageEvent
-          });
+          result = await callCodex(model, context, systemPrompt, webSearch, wrappedOnDelta, callOptions);
         } else if (providerConfig.api === "chat-completions") {
-          result = await callChatCompletions(
-            entry, context, systemPrompt, wrappedOnDelta, { ...callOptions, webSearch }
-          );
+          result = await callChatCompletions(entry, context, systemPrompt, wrappedOnDelta, callOptions);
         } else {
           result = await callResponses(
-            model, context, systemPrompt, wrappedOnDelta, { ...callOptions, provider, webSearch },
-            (body) => requestOpenAiCompatible(entry, "responses", body)
+            model, context, systemPrompt, wrappedOnDelta, { ...callOptions, provider },
+            (body) => requestOpenAiCompatible(entry, "responses", body),
+            async (path, body) => (await requestOpenAiCompatible(entry, path, body)).json()
           );
         }
 

@@ -187,7 +187,7 @@ Chat Completions 요청에 빈 `web_search_options`를 추가합니다.
 
 ## 5) 이미지 생성 (옵션)
 
-Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image` 함수 도구로 정지 이미지와 움직이는 GIF 생성을 요청할 수 있습니다. 전역 또는 서비스 설정에 `imageGeneration: true`를 추가하면 모델이 대화 맥락에 따라 이미지 생성 여부와 GIF 사용 여부를 결정합니다. "고양이 그려줘" 또는 "고양이가 손을 흔드는 움직이는 GIF를 만들어 줘"처럼 요청할 수 있으며, 대화에 첨부한 정지 이미지를 참고해 편집할 수도 있습니다.
+Slack / Discord / CLI 봇은 공급자의 이미지 API를 호출하는 `generate_image` 함수 도구로 정지 이미지와 움직이는 GIF 생성을 요청할 수 있습니다. 전역 또는 서비스 설정에 `imageGeneration: true`를 추가하면 모델이 대화 맥락에 따라 이미지 생성 여부와 GIF 사용 여부를 결정합니다. "고양이 그려줘" 또는 "고양이가 손을 흔드는 움직이는 GIF를 만들어 줘"처럼 요청할 수 있으며, 대화에 첨부한 정지 이미지를 참고해 편집할 수도 있습니다.
 
 `imageGenerationModel`은 이미지 생성·편집에 사용할 모델입니다. 전역과 서비스 설정에서 모두 생략하면 `gpt-image-2.6-sunburst`를 사용합니다.
 
@@ -202,7 +202,8 @@ Slack / Discord / CLI 봇은 Codex 이미지 API를 호출하는 `generate_image
 - `imageGeneration`은 Boolean literal(`true` / `false`)만 받습니다. 문자열 `"true"`는 false로 처리됩니다(strict `=== true` 비교).
 - 생략하거나 `false`이면 기존 텍스트 응답 페이로드와 바이트 레벨로 동일하게 동작합니다(회귀 없음).
 - IRC는 파일 첨부가 불가능하여 이 플래그를 설정해도 무시됩니다.
-- Anthropic과 OpenAI 호환 공급자에서는 이미지 생성을 건너뛰고 해당 모델을 호출할 때 경고를 한 번 남깁니다.
+- OpenAI 호환 공급자에서는 `baseUrl` 아래의 `/images/generations`(편집은 `/images/edits`)를 호출합니다. 공급자가 지원하지 않으면 오류가 모델에 전달되고, 모델이 실패를 안내합니다.
+- Anthropic에서는 이미지 생성을 건너뛰고 해당 모델을 호출할 때 경고를 한 번 남깁니다.
 
 다음 설정은 Slack 봇에서만 이미지 생성을 켭니다.
 
