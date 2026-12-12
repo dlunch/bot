@@ -1,5 +1,3 @@
-const builtInProviders = ["codex", "anthropic"];
-
 export function readCredential(entry, field) {
   const ref = `${field}Key`;
   if (Object.hasOwn(entry, field)) throw new Error(`Use ${ref} to reference a credential`);
@@ -19,8 +17,8 @@ export function parseServicesConfig(content) {
 
   const resolved = new Map();
   for (const [name, entry] of Object.entries(providers)) {
-    if (!name.trim() || name !== name.trim() || builtInProviders.includes(name)) {
-      throw new Error(`Invalid or reserved provider name "${name}"`);
+    if (!name.trim() || name !== name.trim()) {
+      throw new Error(`Invalid provider name "${name}"`);
     }
     if (!["responses", "chat-completions"].includes(entry?.api)) {
       throw new Error(`providers.${name}.api must be responses or chat-completions`);
@@ -60,7 +58,6 @@ export function resolveServiceSettings(config, service) {
     if (typeof provider !== "string" || !provider || !name) {
       throw new Error("Each models entry requires a provider and a model name");
     }
-    if (builtInProviders.includes(provider)) return { provider, name };
     const providerConfig = config.providers.get(provider);
     if (!providerConfig) throw new Error(`Unknown model provider "${provider}"`);
     return { provider, name, providerConfig };

@@ -1,25 +1,15 @@
 {{- if ne (int .Values.replicaCount) 1 }}
-{{- fail "replicaCount must be 1 because the bot and Codex auth bundle require a single writer" }}
+{{- fail "replicaCount must be 1 because multiple bots would reply to the same messages" }}
 {{- end }}
-{{- if ne (default "" .Values.strategy.type) "Recreate" }}
-{{- fail "strategy.type must be Recreate because rolling pods would overlap the singleton bot and Codex auth writer" }}
-{{- end }}
-{{- $authMountPath := trim (toString .Values.auth.persistence.mountPath) }}
-{{- if or (empty $authMountPath) (not (isAbs $authMountPath)) }}
-{{- fail "auth.persistence.mountPath must be a non-empty absolute path" }}
-{{- end }}
-{{- $authMountPath = clean $authMountPath }}
-{{- $authFile := clean (printf "%s/codex-auth.json" $authMountPath) }}
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: {{ include "bot.fullname" . }}
   labels:
     {{- include "bot.labels" . | nindent 4 }}
 spec:
+  serviceName: {{ include "bot.fullname" . }}
   replicas: {{ .Values.replicaCount }}
-  strategy:
-    {{- toYaml .Values.strategy | nindent 4 }}
   selector:
     matchLabels:
       {{- include "bot.selectorLabels" . | nindent 6 }}
@@ -58,26 +48,6 @@ spec:
                 name: {{ include "bot.servicesSecretName" . }}
           {{- end }}
           env:
-            - name: CODEX_ACCESS_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "bot.authSecretName" . }}
-                  key: CODEX_ACCESS_TOKEN
-                  optional: true
-            - name: CODEX_REFRESH_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "bot.authSecretName" . }}
-                  key: CODEX_REFRESH_TOKEN
-                  optional: true
-            - name: ANTHROPIC_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "bot.authSecretName" . }}
-                  key: ANTHROPIC_API_KEY
-                  optional: true
-            - name: CODEX_AUTH_FILE
-              value: {{ $authFile | quote }}
             - name: MAX_CONTEXT_BYTES
               value: {{ .Values.env.maxContextBytes | quote }}
             - name: TZ
@@ -91,17 +61,12 @@ spec:
               mountPath: /app/config/services.json
               subPath: services.json
               readOnly: true
-            - name: auth-state
-              mountPath: {{ $authMountPath | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
         - name: services-config
           configMap:
             name: {{ include "bot.fullname" . }}-services
-        - name: auth-state
-          persistentVolumeClaim:
-            claimName: {{ include "bot.authPersistenceClaimName" . }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

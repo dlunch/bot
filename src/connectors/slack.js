@@ -36,7 +36,7 @@ export function sanitizeSlackMentions(text) {
 }
 
 /**
- * Sanitize a Codex item id so it is safe to use as a filename component.
+ * Sanitize an image item id so it is safe to use as a filename component.
  * Only alphanumerics, underscore, and hyphen are preserved.
  */
 export function sanitizeFilenameId(id) {
@@ -92,7 +92,7 @@ export async function deliverSlackImages(client, images, ctx = {}) {
         `[slack][image_upload] failed name=${name} source=${source} id=${image?.id}`,
         err?.data || err
       );
-      // H-1: image.id originates from the Codex model (trust boundary outside)
+      // H-1: image.id originates from the model (trust boundary outside)
       // and `reason` is a free-form Slack API / HTTP error string. Apply the
       // same defenses used on success-path initial_comment/alt_txt (C-3) so a
       // crafted id or error string cannot inject broadcast/user mentions.

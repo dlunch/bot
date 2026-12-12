@@ -9,7 +9,7 @@ import {
 import { markdownChunk } from "./markdown-chunks.js";
 
 /**
- * Sanitize a Codex item id so it is safe to use as a filename component.
+ * Sanitize an image item id so it is safe to use as a filename component.
  * Only alphanumerics, underscore, and hyphen are preserved. Falsy ids fall
  * back to the literal string "unknown".
  */
@@ -43,7 +43,7 @@ export async function deliverDiscordImages(message, { images } = {}) {
   }
 
   // Discord limits: message.content max 2000 chars, embed.description max 4096.
-  // Codex's revised_prompt often overflows 2000, so when it does we fall back
+  // The image prompt often overflows 2000, so when it does we fall back
   // to an embed (4x more space). Beyond 4096 we hard-truncate the embed text.
   const discordContentMax = 2000;
   const discordEmbedDescriptionMax = 4096;

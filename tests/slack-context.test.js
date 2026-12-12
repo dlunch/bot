@@ -1,10 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { responsesModel, responsesStream } from "./fixtures/providers.js";
 import SlackBolt from "@slack/bolt";
 import { createAiResponse } from "../src/ai.js";
-import { __testing__ as codexAuthTesting } from "../src/codex-auth.js";
 
 import {
   buildSlackContext,
@@ -97,7 +95,7 @@ async function startSlackHandlerHarness(t, fetchImpl, streamUpdateMs = 0) {
       name: "context-test",
       appToken: "xapp-test",
       botToken: "xoxb-test",
-      models: [{ provider: "anthropic", name: "test-model" }],
+      models: [responsesModel],
       webSearch: false,
       systemPrompt: "test",
       imageGeneration: false
@@ -124,20 +122,9 @@ async function startSlackHandlerHarness(t, fetchImpl, streamUpdateMs = 0) {
 
 test("Slack preserves the final deferred delta after a leading-whitespace chunk boundary", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const oldKey = process.env.ANTHROPIC_API_KEY;
-  process.env.ANTHROPIC_API_KEY = "test-key";
-  t.after(() => {
-    if (oldKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = oldKey;
-  });
   const head = "\n\n\n" + "a".repeat(19997) + "끝";
-  const events = [head, "나요"].map(text => ({
-    type: "content_block_delta", index: 0, delta: { type: "text_delta", text }
-  }));
-  events.push({ type: "message_stop" });
-  const handler = await startSlackHandlerHarness(t, async () => new Response(
-    events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")
-  ), 60_000);
+  const events = [head, "나요"].map(delta => ({ type: "response.output_text.delta", delta }));
+  const handler = await startSlackHandlerHarness(t, async () => responsesStream(events), 60_000);
   const posted = [];
   const client = {
     conversations: { history: async () => ({ messages: [] }) },
@@ -613,62 +600,15 @@ test("asks for a supported image again when a Slack image-only DM request cannot
   assert.equal(Object.hasOwn(posted[0], "thread_ts"), false);
 });
 
-test("keeps Slack thread images from the bot separate from user requests in Codex", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const originalAuthFile = process.env.CODEX_AUTH_FILE;
-  const originalAccessToken = process.env.CODEX_ACCESS_TOKEN;
-  const originalRefreshToken = process.env.CODEX_REFRESH_TOKEN;
-  const authFile = `/tmp/bot-slack-context-${randomUUID()}.json`;
-  const accessToken = [
-    Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url"),
-    Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url"),
-    "test-signature"
-  ].join(".");
+test("keeps Slack thread images from the bot separate from user requests in Responses", async (t) => {
   let providerBody;
-  globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith("https://files.slack.com/")) {
-      return {
-        ok: true,
-        status: 200,
-        arrayBuffer: async () => Buffer.from(String(url).split("/").at(-1))
-      };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.startsWith("https://files.slack.com/")) {
+      return new Response(url.split("/").at(-1));
     }
-    if (String(url).includes("auth.openai.com")) {
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({
-          access_token: accessToken,
-          refresh_token: "next-refresh-token",
-          expires_in: 3600
-        })
-      };
-    }
-    if (String(url).includes("codex/responses")) {
-      providerBody = JSON.parse(init.body);
-      return {
-        ok: true,
-        status: 200,
-        body: null,
-        text: async () => JSON.stringify({ output_text: "ok" })
-      };
-    }
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-  process.env.CODEX_AUTH_FILE = authFile;
-  process.env.CODEX_ACCESS_TOKEN = accessToken;
-  process.env.CODEX_REFRESH_TOKEN = "refresh-token";
-  codexAuthTesting.reset();
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-    codexAuthTesting.reset();
-    if (originalAuthFile === undefined) delete process.env.CODEX_AUTH_FILE;
-    else process.env.CODEX_AUTH_FILE = originalAuthFile;
-    if (originalAccessToken === undefined) delete process.env.CODEX_ACCESS_TOKEN;
-    else process.env.CODEX_ACCESS_TOKEN = originalAccessToken;
-    if (originalRefreshToken === undefined) delete process.env.CODEX_REFRESH_TOKEN;
-    else process.env.CODEX_REFRESH_TOKEN = originalRefreshToken;
-    rmSync(authFile, { force: true });
+    assert.equal(url, "https://provider.test/v1/responses");
+    providerBody = JSON.parse(init.body);
+    return responsesStream([{ type: "response.output_text.delta", delta: "ok" }]);
   });
 
   const file = (id) => ({
@@ -714,7 +654,7 @@ test("keeps Slack thread images from the bot separate from user requests in Code
     maxContextBytes: 20_000,
     withRetry: async (action) => action()
   });
-  await createAiResponse(context, { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 });
+  await createAiResponse(context, { models: [responsesModel], emptyRetryCount: 0 });
 
   assert.deepEqual(providerBody.input.map(({ role }) => role), [
     "user", "assistant", "user", "user", "assistant", "assistant", "user", "assistant", "user", "user"

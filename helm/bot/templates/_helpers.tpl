@@ -32,26 +32,10 @@ app.kubernetes.io/name: {{ include "bot.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{- define "bot.authSecretName" -}}
-{{- if .Values.auth.existingSecret -}}
-{{- .Values.auth.existingSecret -}}
-{{- else -}}
-{{- printf "%s-auth" (include "bot.fullname" .) -}}
-{{- end -}}
-{{- end -}}
-
 {{- define "bot.servicesSecretName" -}}
 {{- if .Values.config.servicesExistingSecret -}}
 {{- .Values.config.servicesExistingSecret -}}
 {{- else -}}
 {{- printf "%s-services" (include "bot.fullname" .) -}}
-{{- end -}}
-{{- end -}}
-
-{{- define "bot.authPersistenceClaimName" -}}
-{{- if .Values.auth.persistence.existingClaim -}}
-{{- .Values.auth.persistence.existingClaim -}}
-{{- else -}}
-{{- printf "%s-auth" (include "bot.fullname" .) -}}
 {{- end -}}
 {{- end -}}

@@ -1,11 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { responsesModel, chatModel, responsesStream } from "./fixtures/providers.js";
 import { animatedGif } from "./fixtures/images.js";
-import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
 
 import { Client } from "discord.js";
-import { __testing__ as codexAuthTesting } from "../src/codex-auth.js";
 import { startDiscordBot } from "../src/connectors/discord.js";
 
 async function startDiscordHarness(
@@ -18,10 +16,6 @@ async function startDiscordHarness(
 ) {
   const originalLogin = Client.prototype.login;
   const originalFetch = globalThis.fetch;
-  const originalApiKey = process.env.ANTHROPIC_API_KEY;
-  const originalAuthFile = process.env.CODEX_AUTH_FILE;
-  const originalAccessToken = process.env.CODEX_ACCESS_TOKEN;
-  const originalRefreshToken = process.env.CODEX_REFRESH_TOKEN;
   const originalLog = console.log;
   const originalWarn = console.warn;
   const originalError = console.error;
@@ -33,16 +27,6 @@ async function startDiscordHarness(
     return "test-token";
   };
   globalThis.fetch = fetchImpl;
-  process.env.ANTHROPIC_API_KEY = "test-key";
-  const authFile = `/tmp/bot-discord-thread-${randomUUID()}.json`;
-  process.env.CODEX_AUTH_FILE = authFile;
-  process.env.CODEX_ACCESS_TOKEN = [
-    Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url"),
-    Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url"),
-    "test-signature"
-  ].join(".");
-  process.env.CODEX_REFRESH_TOKEN = "test-refresh-token";
-  codexAuthTesting.reset();
   console.log = () => {};
   console.warn = () => {};
   console.error = () => {};
@@ -51,7 +35,7 @@ async function startDiscordHarness(
     {
       name: "thread-test",
       botToken: "test-token",
-      models: [{ provider: "anthropic", name: "test-model" }],
+      models: [responsesModel],
       webSearch: false,
       systemPrompt: "test",
       imageGeneration: false,
@@ -64,28 +48,6 @@ async function startDiscordHarness(
     await runtime.stop();
     Client.prototype.login = originalLogin;
     globalThis.fetch = originalFetch;
-    codexAuthTesting.reset();
-    if (originalApiKey === undefined) {
-      delete process.env.ANTHROPIC_API_KEY;
-    } else {
-      process.env.ANTHROPIC_API_KEY = originalApiKey;
-    }
-    if (originalAuthFile === undefined) {
-      delete process.env.CODEX_AUTH_FILE;
-    } else {
-      process.env.CODEX_AUTH_FILE = originalAuthFile;
-    }
-    if (originalAccessToken === undefined) {
-      delete process.env.CODEX_ACCESS_TOKEN;
-    } else {
-      process.env.CODEX_ACCESS_TOKEN = originalAccessToken;
-    }
-    if (originalRefreshToken === undefined) {
-      delete process.env.CODEX_REFRESH_TOKEN;
-    } else {
-      process.env.CODEX_REFRESH_TOKEN = originalRefreshToken;
-    }
-    rmSync(authFile, { force: true });
     console.log = originalLog;
     console.warn = originalWarn;
     console.error = originalError;
@@ -164,33 +126,9 @@ function createDiscordMessage({ content = "hello", inThread = true, system = fal
   return { message, calls, sentMessages };
 }
 
-function anthropicTextResponse(text) {
-  return {
-    ok: true,
-    status: 200,
-    body: null,
-    text: async () => JSON.stringify({ content: [{ type: "text", text }] })
-  };
-}
-
-function anthropicStreamResponse(events, terminalType = "message_stop") {
-  const body = [...events, { type: terminalType }]
-    .map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
-  return {
-    ok: true,
-    status: 200,
-    body: new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(body));
-        controller.close();
-      }
-    }),
-    text: async () => body
-  };
-}
-
-for (const provider of ["codex", "anthropic"]) {
-  test(`${provider} Discord replies preserve the tail across chunk boundaries and report incomplete streams`, { timeout: 2000 }, async (t) => {
+for (const model of [responsesModel, chatModel]) {
+  const { api } = model.providerConfig;
+  test(`${api} Discord replies preserve the tail across chunk boundaries and report incomplete streams`, { timeout: 2000 }, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let wire;
     let networkFailure = false;
@@ -207,23 +145,21 @@ for (const provider of ["codex", "anthropic"]) {
         }));
       }
       return new Response(wire);
-    }, { models: [{ provider, name: "test-model" }] }, 60_000);
+    }, { models: [model] }, 60_000);
     const head = "\n\n\n" + "a".repeat(1997) + "끝";
     const complete = head + "나요";
-    const delta = (text) => provider === "codex"
+    const delta = (text) => api === "responses"
       ? { type: "response.output_text.delta", delta: text }
-      : { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } };
-    const terminal = provider === "codex"
+      : { choices: [{ delta: { content: text } }] };
+    const terminal = api === "responses"
       ? { type: "response.completed", response: { output: [
           { type: "message", content: [{ type: "output_text", text: head }] },
           { type: "message", content: [{ type: "output_text", text: "나" }, { type: "output_text", text: "요" }] }
         ] } }
-      : { type: "message_stop" };
+      : { choices: [{ delta: {}, finish_reason: "stop" }] };
 
     for (const inThread of [true, false]) {
-      // Codex's complete snapshot repairs a missing final delta; Anthropic's
-      // final delta waits for the connector's deferred update.
-      const events = [delta(head), ...(provider === "anthropic" ? [delta("나요")] : []), terminal];
+      const events = [delta(head), ...(api === "chat-completions" ? [delta("나요")] : []), terminal];
       wire = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("");
       const { message, sentMessages } = createDiscordMessage({ inThread });
       await listener(message);
@@ -231,7 +167,7 @@ for (const provider of ["codex", "anthropic"]) {
       assert.equal(sentMessages.length, 2);
     }
 
-    if (provider === "codex") {
+    if (api === "responses") {
       const item = { type: "message", content: [{ type: "output_text", text: complete }] };
       const sparseCompletions = [
         // Metadata-only completion must not erase already streamed text.
@@ -292,7 +228,7 @@ test("ignores Discord system message events before any response work", async (t)
 });
 
 test("sends no-context and generated text directly in threads without reply payloads", async (t) => {
-  const listener = await startDiscordHarness(t, async () => anthropicTextResponse("answer"));
+  const listener = await startDiscordHarness(t, async () => responsesStream([{ type: "response.output_text.delta", delta: "answer" }]));
 
   const empty = createDiscordMessage({ content: "" });
   await listener(empty.message);
@@ -310,7 +246,7 @@ test("sends no-context and generated text directly in threads without reply payl
 });
 
 test("keeps the first generated message as a reply outside threads", async (t) => {
-  const listener = await startDiscordHarness(t, async () => anthropicTextResponse("answer"));
+  const listener = await startDiscordHarness(t, async () => responsesStream([{ type: "response.output_text.delta", delta: "answer" }]));
   const { message, calls } = createDiscordMessage({ inThread: false });
 
   await listener(message);
@@ -365,27 +301,15 @@ test("omits reply payloads from thread file progress, placeholder, and delivery"
   const listener = await startDiscordHarness(t, async () => {
     round += 1;
     if (round === 1) {
-      return anthropicStreamResponse([
-        {
-          type: "content_block_start",
-          index: 0,
-          content_block: { type: "tool_use", id: "file-1", name: "attach_file" }
-        },
-        {
-          type: "content_block_delta",
-          index: 0,
-          delta: {
-            type: "input_json_delta",
-            partial_json: JSON.stringify({ filename: "result.txt", content: "done" })
-          }
-        },
-        { type: "content_block_stop", index: 0 },
-        { type: "message_delta", delta: { stop_reason: "tool_use" } }
-      ]);
+      return responsesStream([{
+        type: "response.output_item.done",
+        item: {
+          type: "function_call", name: "attach_file", call_id: "file-1",
+          arguments: JSON.stringify({ filename: "result.txt", content: "done" })
+        }
+      }]);
     }
-    return anthropicStreamResponse([
-      { type: "message_delta", delta: { stop_reason: "end_turn" } }
-    ]);
+    return responsesStream([]);
   });
   const { message, calls } = createDiscordMessage();
 
@@ -410,7 +334,7 @@ test("continues mentionless threads when the starter ancestry contains the bot",
     parentForwardFetchesAtAi = parentForwardFetches;
     assert.equal(contextStarted, true);
     assert.equal(parentForwardFetchesAtAi, 1);
-    return anthropicTextResponse("continued");
+    return responsesStream([{ type: "response.output_text.delta", delta: "continued" }]);
   });
   const { message, calls } = createDiscordMessage();
   message.mentions.has = () => false;
@@ -497,43 +421,30 @@ test("continues mentionless threads when the starter ancestry contains the bot",
 });
 
 test("applies thread and channel reply policy to image progress, placeholder, and delivery", async (t) => {
-  let authFetches = 0;
   let imageFetches = 0;
   const listener = await startDiscordHarness(
     t,
     async (url, init) => {
-      if (String(url).includes("auth.openai.com")) {
-        authFetches += 1;
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({
-            access_token: "test-access-token",
-            refresh_token: "test-refresh-token",
-            expires_in: 3600
-          })
-        };
-      }
       if (String(url).endsWith("/images/generations")) {
         imageFetches++;
         assert.equal(JSON.parse(init.body).model, "custom-image-model");
         return Response.json({ data: [{ b64_json: animatedGif.toString("base64") }] });
       }
-      assert.match(String(url), /codex\/responses/);
+      assert.equal(url, "https://provider.test/v1/responses");
       const body = JSON.parse(init.body);
       if (body.input.some((item) => item.type === "function_call_output")) {
-        return anthropicStreamResponse([], "response.completed");
+        return responsesStream([]);
       }
       const item = {
         type: "function_call", id: `item-${imageFetches + 1}`, call_id: `image-${imageFetches + 1}`,
         name: "generate_image", arguments: JSON.stringify({ prompt: "generated image", gif: {} })
       };
-      return anthropicStreamResponse([
+      return responsesStream([
         { type: "response.output_item.added", item },
         { type: "response.output_item.done", item }
-      ], "response.completed");
+      ]);
     },
-    { models: [{ provider: "codex", name: "image-model" }], imageGeneration: true, imageGenerationModel: "custom-image-model" }
+    { imageGeneration: true, imageGenerationModel: "custom-image-model" }
   );
 
   const thread = createDiscordMessage();
@@ -559,6 +470,5 @@ test("applies thread and channel reply policy to image progress, placeholder, an
     });
   }
 
-  assert.equal(authFetches, 0);
   assert.equal(imageFetches, 2);
 });

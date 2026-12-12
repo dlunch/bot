@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "bot.fullname" . }}
+  labels:
+    {{- include "bot.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "bot.selectorLabels" . | nindent 4 }}

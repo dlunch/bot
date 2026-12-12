@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { chatModel } from "./fixtures/providers.js";
 import { createAiResponse } from "../src/ai.js";
 
 import {
@@ -356,9 +357,8 @@ test("a reply to split Discord text can edit the image posted separately for the
     const choices = [{ delta, finish_reason: firstRound ? "tool_calls" : "stop" }];
     return new Response(`data: ${JSON.stringify({ choices })}\n\n`);
   };
-  const providerConfig = { api: "chat-completions", baseUrl: "https://provider.test/v1" };
   await createAiResponse(context, {
-    models: [{ provider: "local", name: "model", providerConfig }], imageGeneration: true
+    models: [chatModel], imageGeneration: true
   });
   assert.deepEqual(requests[0].messages.slice(-7, -3), [
     { role: "assistant", content: "Here" },
@@ -809,31 +809,17 @@ test("fails a Discord image-only current request with only unsupported images be
   assert.equal(fetches, 0);
 });
 
-test("keeps a full-size Discord thread image from the bot separate from user requests in Anthropic", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const originalApiKey = process.env.ANTHROPIC_API_KEY;
+test("keeps a full-size Discord thread image separate from user requests in Chat Completions", async (t) => {
   const generated = Buffer.alloc(maxImageBytes);
   let providerBody;
-  globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith("https://files.test/")) {
-      return new Response(url.endsWith("generated") ? generated : Buffer.from(url.split("/").at(-1)));
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.startsWith("https://files.test/")) {
+      return new Response(url.endsWith("generated") ? generated : url.split("/").at(-1));
     }
-    if (String(url).includes("api.anthropic.com")) {
-      providerBody = JSON.parse(init.body);
-      return {
-        ok: true,
-        status: 200,
-        body: null,
-        text: async () => JSON.stringify({ content: [{ type: "text", text: "ok" }] })
-      };
-    }
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-  process.env.ANTHROPIC_API_KEY = "test-key";
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-    if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = originalApiKey;
+    assert.equal(url, "http://localhost:8000/v1/chat/completions");
+    providerBody = JSON.parse(init.body);
+    const choices = [{ delta: { content: "ok" }, finish_reason: "stop" }];
+    return new Response(`data: ${JSON.stringify({ choices })}\n\n`);
   });
 
   const older = {
@@ -866,50 +852,19 @@ test("keeps a full-size Discord thread image from the bot separate from user req
   };
 
   const context = await buildDiscordContext(current, "bot", 20_000);
-  await createAiResponse(context, {
-    models: [{ provider: "anthropic", name: "claude-test" }],
-    emptyRetryCount: 0
-  });
+  await createAiResponse(context, { models: [chatModel] });
 
-  assert.deepEqual(providerBody.messages.map(({ role }) => role), [
-    "user", "assistant", "user", "assistant", "user", "assistant", "user"
+  const { messages: input } = providerBody;
+  assert.deepEqual(input.map(({ role }) => role), [
+    "system", "user", "assistant", "user", "user", "assistant", "assistant", "user", "assistant", "user", "user"
   ]);
-  assert.deepEqual(providerBody.messages[0].content, [
-    { type: "text", text: "[APP_CONTEXT_PROTOCOL_START]" }
-  ]);
-  assert.deepEqual(providerBody.messages[1].content.at(-1), {
-    type: "text", text: "[APP_ORIGINAL_USER_TURN_FOLLOWS]"
-  });
-  assert.deepEqual(providerBody.messages[3].content, [
-    { type: "text", text: "generated landscape" },
-    { type: "text", text: "[APP_ASSISTANT_IMAGES_FOLLOW]" }
-  ]);
-  assert.equal(providerBody.messages[4].content[0].source.data, generated.toString("base64"));
-  assert.deepEqual(providerBody.messages[5].content.at(-1), {
-    type: "text", text: "[APP_ORIGINAL_USER_TURN_FOLLOWS]"
-  });
-  assert.equal(providerBody.system.includes("[APP_CONTEXT_PROTOCOL_START]"), true);
-  assert.equal(providerBody.system.includes("[APP_ORIGINAL_USER_TURN_FOLLOWS]"), true);
-  assert.deepEqual(providerBody.messages[2].content.map((part) => part.type), [
-    "text", "text", "image"
-  ]);
-  assert.deepEqual(providerBody.messages[6].content.map((part) => part.type), [
-    "text", "text", "image"
-  ]);
-  assert.equal(
-    providerBody.messages[2].content[0].text,
-    `[APP_USER_TURN_SENT_AT] ${new Date(100)}`
-  );
-  assert.equal(
-    providerBody.messages[6].content[0].text,
-    `[APP_USER_TURN_SENT_AT] ${new Date(200)}`
-  );
-  assert.equal(
-    providerBody.messages[2].content[2].source.data,
-    Buffer.from("older-image").toString("base64")
-  );
-  assert.equal(
-    providerBody.messages[6].content[2].source.data,
-    Buffer.from("current-image").toString("base64")
-  );
+  assert.equal(input[2].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
+  assert.equal(input[3].content, `[APP_USER_TURN_SENT_AT] ${new Date(100)}`);
+  assert.equal(input[4].content[1].image_url.url, `data:image/png;base64,${Buffer.from("older-image").toString("base64")}`);
+  assert.equal(input[5].content, "generated landscape");
+  assert.equal(input[6].content, "[APP_ASSISTANT_IMAGES_FOLLOW]");
+  assert.equal(input[7].content[0].image_url.url, `data:image/png;base64,${generated.toString("base64")}`);
+  assert.equal(input[8].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
+  assert.equal(input[9].content, `[APP_USER_TURN_SENT_AT] ${new Date(200)}`);
+  assert.equal(input[10].content[1].image_url.url, `data:image/png;base64,${Buffer.from("current-image").toString("base64")}`);
 });

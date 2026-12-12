@@ -1,11 +1,5 @@
+# Only one bot can connect at a time to avoid duplicate replies.
 replicaCount: 1
-
-# The bot is a singleton: if a new pod overlaps the old one during a rollout,
-# both connect to Slack/Discord and replies go out twice. Recreate tears down
-# the old pod first. (The auth PVC is ReadWriteOnce, so RollingUpdate would also
-# leave the new pod unable to mount the volume.)
-strategy:
-  type: Recreate
 
 image:
   repository: ghcr.io/dlunch/bot
@@ -45,22 +39,6 @@ env:
   slackStreamUpdateMs: 800
   discordStreamUpdateMs: 800
 
-auth:
-  existingSecret: ""
-
-  codex:
-    accessToken: ""
-    refreshToken: ""
-
-  anthropic:
-    apiKey: ""
-
-  persistence:
-    existingClaim: ""
-    accessMode: ReadWriteOnce
-    size: 1Gi
-    mountPath: /app/data
-
 config:
   # Include the API version in baseUrl. Omit apiKeyKey for unauthenticated servers.
   providers: {}
@@ -75,8 +53,8 @@ config:
   models: []
   # - provider: openrouter
   #   name: openai/gpt-5
-  # - provider: codex
-  #   name: gpt-5.3-codex
+  # - provider: local
+  #   name: local-model
   webSearch: false
   imageGeneration: false
   # Empty uses the image API client's default model.
@@ -99,7 +77,7 @@ config:
     # - name: main
     #   botTokenKey: DISCORD_MAIN_BOT_TOKEN
     #   models:
-    #     - provider: anthropic
-    #       name: claude-opus-5-5
+    #     - provider: local
+    #       name: local-model
     irc: []
     cli: null

@@ -24,12 +24,13 @@ test("context byte setting rejects invalid values instead of falling back", () =
   }
 });
 
-const models = [{ provider: "codex", name: "gpt-test" }];
+const providers = { local: { api: "responses", baseUrl: "http://localhost:8000/v1" } };
+const models = [{ provider: "local", name: "gpt-test" }];
 
 async function writeTempServices(payload) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bot-config-test-"));
   const file = path.join(dir, "services.json");
-  await fs.writeFile(file, JSON.stringify({ models, ...payload }), "utf8");
+  await fs.writeFile(file, JSON.stringify({ providers, models, ...payload }), "utf8");
   return {
     file,
     async cleanup() {
@@ -43,7 +44,7 @@ test("reasoning effort is optional and normalized for every service and the CLI"
   t.after(cleanup);
   for (const effort of [undefined, "none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
     const entry = { reasoningEffort: effort === undefined ? undefined : ` ${effort} ` };
-    const payload = { models, cli: entry, slack: [entry], discord: [entry], irc: [entry] };
+    const payload = { providers, models, cli: entry, slack: [entry], discord: [entry], irc: [entry] };
     await fs.writeFile(file, JSON.stringify(payload));
     const config = await loadServicesConfig(file);
     for (const section of [config.cli, config.slack[0], config.discord[0], config.irc[0]]) {
@@ -59,18 +60,18 @@ test("invalid reasoning effort fails config loading instead of using the model d
   for (const value of [null, "", " ", "hgh", "HIGH", true, 1, {}, []]) {
     const entry = { reasoningEffort: value };
     for (const service of ["slack", "discord", "irc", "cli"]) {
-      const payload = { models, [service]: service === "cli" ? entry : [entry] };
+      const payload = { providers, models, [service]: service === "cli" ? entry : [entry] };
       await fs.writeFile(file, JSON.stringify(payload));
       await assert.rejects(loadServicesConfig(file), /reasoningEffort must be one of:/);
     }
-    await fs.writeFile(file, JSON.stringify({ models, cli: entry }));
+    await fs.writeFile(file, JSON.stringify({ providers, models, cli: entry }));
     await assert.rejects(loadCliConfig(file), /reasoningEffort must be one of:/);
   }
 });
 
 test("services and CLI inherit global AI settings and can override each field", async (t) => {
   const override = {
-    models: [{ provider: "anthropic", name: "custom-text" }],
+    models: [{ provider: "local", name: "custom-text" }],
     webSearch: false,
     imageGeneration: false,
     imageGenerationModel: " custom-image "
@@ -83,13 +84,13 @@ test("services and CLI inherit global AI settings and can override each field", 
   t.after(cleanup);
   const cfg = await loadServicesConfig(file);
   for (const config of [cfg.slack[0], cfg.discord[0], cfg.irc[0]]) {
-    assert.deepEqual(config.models, models);
+    assert.deepEqual(config.models.map(({ name }) => name), ["gpt-test"]);
     assert.equal(config.webSearch, true);
     assert.equal(config.imageGeneration, true);
     assert.equal(config.imageGenerationModel, "global-image");
   }
   for (const config of [cfg.slack[1], cfg.cli, await loadCliConfig(file)]) {
-    assert.deepEqual(config.models, override.models);
+    assert.deepEqual(config.models.map(({ name }) => name), ["custom-text"]);
     assert.equal(config.webSearch, false);
     assert.equal(config.imageGeneration, false);
     assert.equal(config.imageGenerationModel, "custom-image");
@@ -103,7 +104,7 @@ test("services and CLI resolve named providers in inherited and overridden model
   const second = { provider: "local", name: "local-model" };
   const { file, cleanup } = await writeTempServices({
     providers: { router: { ...router, baseUrl: router.baseUrl + "/", apiKeyKey: "TEST_ROUTER" }, local },
-    models: [first, ...models],
+    models: [first, second],
     discord: [{}],
     cli: { models: [second, first] }
   });
@@ -116,10 +117,9 @@ test("services and CLI resolve named providers in inherited and overridden model
   process.env.BOT_CREDENTIAL_TEST_ROUTER = "test-key";
   const config = await loadServicesConfig(file);
   const resolved = { ...first, providerConfig: { ...router, apiKey: "test-key" } };
-  assert.deepEqual(config.discord[0].models, [resolved, ...models]);
-  assert.deepEqual((await loadCliConfig(file)).models, [
-    { ...second, providerConfig: { ...local, apiKey: undefined } }, resolved
-  ]);
+  const resolvedLocal = { ...second, providerConfig: { ...local, apiKey: undefined } };
+  assert.deepEqual(config.discord[0].models, [resolved, resolvedLocal]);
+  assert.deepEqual((await loadCliConfig(file)).models, [resolvedLocal, resolved]);
   delete process.env.BOT_CREDENTIAL_TEST_ROUTER;
   await assert.rejects(loadCliConfig(file), /Missing service credential for apiKeyKey/);
 });
@@ -130,7 +130,7 @@ test("invalid provider definitions and unknown model providers fail at load time
   const local = { api: "responses", baseUrl: "http://localhost:8000/v1" };
   for (const [providers, message] of [
     [[], /providers must be an object/],
-    [{ codex: local }, /reserved provider name/],
+    [{ " local ": local }, /Invalid provider name/],
     [{ local: { ...local, api: "chat" } }, /providers.local.api must be/],
     [{ local: { ...local, baseUrl: "file:///v1" } }, /providers.local.baseUrl/],
     [{ local: { ...local, baseUrl: "https://example.org/v1?" } }, /providers.local.baseUrl/],
@@ -237,7 +237,7 @@ test("(D) IRC bot config with imageGeneration: true → parsed (inert, IRC conne
         server: "irc.libera.chat",
         port: 6697,
         ssl: true,
-        nick: "codexbot",
+        nick: "chatbot",
         channels: ["#test"],
         imageGeneration: true
       }
@@ -264,7 +264,6 @@ test("(D2) CLI config section parsed as a single object with strict imageGenerat
 
   const cfg = await loadServicesConfig(file);
   assert.ok(cfg.cli, "cli section should be present");
-  assert.deepEqual(cfg.cli.models, models);
   assert.equal(cfg.cli.systemPrompt, "helpful cli");
   assert.equal(cfg.cli.webSearch, true);
   assert.equal(cfg.cli.imageGeneration, true);

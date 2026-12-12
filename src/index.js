@@ -1,9 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import url from "node:url";
-import { getAiConfig } from "./ai.js";
 import { parseServicesConfig, readCredential, resolveServiceSettings } from "./service-config.js";
-import { initializeCodexAuth } from "./codex-auth.js";
 import { startSlackBot } from "./connectors/slack.js";
 import { startDiscordBot } from "./connectors/discord.js";
 import { startIrcBot } from "./connectors/irc.js";
@@ -115,18 +113,9 @@ function assertIrcConfig(config) {
   }
 }
 
-export async function startServices({
-  servicesFile = defaultServicesFile,
-  startSlackBot: startSlack = startSlackBot,
-  startDiscordBot: startDiscord = startDiscordBot,
-  startIrcBot: startIrc = startIrcBot
-} = {}) {
+async function startServices() {
   const stopHandlers = [];
-
-  const codexAuth = await initializeCodexAuth();
-  const ai = getAiConfig();
-
-  const services = await loadServicesConfig(servicesFile);
+  const services = await loadServicesConfig();
 
   const slackBots = services.slack || [];
   const discordBots = services.discord || [];
@@ -144,7 +133,7 @@ export async function startServices({
 
   for (const slackConfig of slackBots) {
     assertSlackConfig(slackConfig);
-    const runtime = await startSlack(slackConfig, commonOptions);
+    const runtime = await startSlackBot(slackConfig, commonOptions);
     if (runtime?.stop) {
       stopHandlers.push(() => runtime.stop());
     }
@@ -152,7 +141,7 @@ export async function startServices({
 
   for (const discordConfig of discordBots) {
     assertDiscordConfig(discordConfig);
-    const runtime = await startDiscord(discordConfig, commonOptions);
+    const runtime = await startDiscordBot(discordConfig, commonOptions);
     if (runtime?.stop) {
       stopHandlers.push(() => runtime.stop());
     }
@@ -160,14 +149,14 @@ export async function startServices({
 
   for (const ircConfig of ircBots) {
     assertIrcConfig(ircConfig);
-    const runtime = await startIrc(ircConfig, commonOptions);
+    const runtime = await startIrcBot(ircConfig, commonOptions);
     if (runtime?.stop) {
       stopHandlers.push(() => runtime.stop());
     }
   }
 
   console.log(
-    `[server] services started slack=${slackBots.length} discord=${discordBots.length} irc=${ircBots.length} codex=${codexAuth.configured} codex_auth_source=${codexAuth.source} anthropic=${ai.hasAnthropicKey}`
+    `[server] services started slack=${slackBots.length} discord=${discordBots.length} irc=${ircBots.length}`
   );
 
   return { stopHandlers };

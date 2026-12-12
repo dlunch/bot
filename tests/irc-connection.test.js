@@ -5,6 +5,7 @@ import tls from "node:tls";
 import { Duplex } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 
+import { chatModel } from "./fixtures/providers.js";
 import { startIrcBot } from "../src/connectors/irc.js";
 
 for (const secure of [false, true]) {
@@ -31,21 +32,12 @@ for (const secure of [false, true]) {
       return socket;
     });
 
-    const originalKey = process.env.ANTHROPIC_API_KEY;
-    process.env.ANTHROPIC_API_KEY = "test-key";
-    t.after(() => {
-      if (originalKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-      else process.env.ANTHROPIC_API_KEY = originalKey;
-    });
     const requests = [];
     t.mock.method(globalThis, "fetch", async (url, options) => {
-      assert.equal(url, "https://api.anthropic.com/v1/messages");
+      assert.equal(url, "http://localhost:8000/v1/chat/completions");
       requests.push(JSON.parse(options.body));
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({ content: [{ type: "text", text: `answer-${requests.length}` }] })
-      };
+      const choices = [{ delta: { content: `answer-${requests.length}` }, finish_reason: "stop" }];
+      return new Response(`data: ${JSON.stringify({ choices })}\n\n`);
     });
 
     let runtime;
@@ -62,7 +54,7 @@ for (const secure of [false, true]) {
       channels: ["#test"],
       password: "server-password",
       sasl: secure ? { enabled: true, username: "account", password: "password" } : undefined,
-      models: [{ provider: "anthropic", name: "test-model" }],
+      models: [chatModel],
       connectTimeoutMs: 50
     }, { maxContextBytes: 200_000 });
     let started = false;
@@ -112,7 +104,7 @@ for (const secure of [false, true]) {
         "PASS server-password",
         ...(secure ? ["CAP LS 302"] : []),
         "NICK bot",
-        "USER bot 0 * :Codex IRC Bot",
+        "USER bot 0 * :IRC Bot",
         ...(secure ? [
           "CAP REQ :sasl", "AUTHENTICATE PLAIN",
           `AUTHENTICATE ${Buffer.from("\0account\0password").toString("base64")}`, "CAP END"

@@ -178,7 +178,7 @@ export async function startIrcBot(config, options) {
   const port = Number(config.port || (useTls ? 6697 : 6667));
   const requestedNick = config.nick;
   const username = config.username || requestedNick;
-  const realname = config.realname || "Codex IRC Bot";
+  const realname = config.realname || "IRC Bot";
   const channels = (config.channels || []).filter(Boolean);
   const maxMessageLength = Number(config.maxMessageLength || 380);
   const connectTimeoutMs = Number(config.connectTimeoutMs || 15000);
