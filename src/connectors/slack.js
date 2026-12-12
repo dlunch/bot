@@ -1,8 +1,8 @@
 import SlackBolt from "@slack/bolt";
 import { createAiResponse } from "../ai.js";
-import { isTextLike, fetchTextAttachmentBlock } from "./attachments.js";
+import { isTextLike, fetchTextAttachmentBlock, maxImageBytes } from "./attachments.js";
 import {
-  attachImagesToUserTurns,
+  attachImagesToTurns,
   collectRecentContext,
   CurrentUserImageLoadError
 } from "./context.js";
@@ -246,6 +246,15 @@ function hasSlackImageFile(message) {
   );
 }
 
+function slackFileUrl(file) {
+  // Remote files can point url_private at a host chosen by another app.
+  const url = file.url_private_download || file.url_private;
+  if (file.is_external || file.mode === "external" || file.filetype === "remote" || !URL.canParse(url)) {
+    return null;
+  }
+  return new URL(url).origin === "https://files.slack.com" ? url : null;
+}
+
 function isSlackTextFile(file) {
   if (
     typeof file?.mimetype === "string" &&
@@ -256,7 +265,7 @@ function isSlackTextFile(file) {
   return isTextLike(file?.name, file?.mimetype);
 }
 
-export async function materializeSlackMessage(message, botUserId, botToken) {
+async function materializeSlackMessage(message, botUserId, botToken) {
   if (
     message.subtype &&
     !["bot_message", "file_share", "thread_broadcast"].includes(message.subtype)
@@ -274,7 +283,7 @@ export async function materializeSlackMessage(message, botUserId, botToken) {
       continue;
     }
     const block = await fetchTextAttachmentBlock({
-      url: file?.url_private_download || file?.url_private,
+      url: slackFileUrl(file),
       name: file?.name,
       headers: { Authorization: `Bearer ${botToken}` }
     });
@@ -287,9 +296,6 @@ export async function materializeSlackMessage(message, botUserId, botToken) {
     ? "assistant"
     : "user";
   const finalContent = [content, ...blocks].filter(Boolean).join("\n\n");
-  if (!finalContent && role === "assistant") {
-    return null;
-  }
   if (!finalContent && !hasSlackImageFile(message)) {
     return null;
   }
@@ -322,9 +328,8 @@ function listSlackImages(message) {
 }
 
 async function fetchSlackImageAsDataUrl(candidate, botToken) {
-  const maxImageBytes = 5 * 1024 * 1024;
   const file = candidate.source;
-  const fileUrl = file?.url_private_download || file?.url_private;
+  const fileUrl = slackFileUrl(file);
   if (!fileUrl) {
     return null;
   }
@@ -363,7 +368,7 @@ export async function buildSlackContext(client, event, options) {
       (message) => materializeSlackMessage(message, botUserId, botToken)
     );
     const context = selected.map(({ role, content, timestamp }) => ({ role, content, timestamp }));
-    return await attachImagesToUserTurns(
+    return await attachImagesToTurns(
       context,
       selected.map(({ source }) => source),
       listSlackImages,
@@ -391,7 +396,7 @@ export async function buildSlackContext(client, event, options) {
     (message) => materializeSlackMessage(message, botUserId, botToken)
   );
   const context = selected.map(({ role, content, timestamp }) => ({ role, content, timestamp }));
-  return await attachImagesToUserTurns(
+  return await attachImagesToTurns(
     context,
     selected.map(({ source }) => source),
     listSlackImages,

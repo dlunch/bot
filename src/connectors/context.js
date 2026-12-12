@@ -28,7 +28,7 @@ export async function collectRecentContext(candidates, maxContextBytes, material
   return selected.reverse();
 }
 
-export async function attachImagesToUserTurns(context, sources, listImages, loadImage) {
+export async function attachImagesToTurns(context, sources, listImages, loadImage) {
   let lastUserIndex = -1;
   for (let index = context.length - 1; index >= 0; index--) {
     if (context[index].role === "user") {
@@ -43,11 +43,6 @@ export async function attachImagesToUserTurns(context, sources, listImages, load
     const copiedContent = Array.isArray(originalContent)
       ? originalContent.map((part) => ({ ...part }))
       : originalContent;
-
-    if (message.role !== "user") {
-      enriched.push({ ...message, content: copiedContent });
-      continue;
-    }
 
     const imageUrls = [];
     for (const image of listImages(sources[index])) {

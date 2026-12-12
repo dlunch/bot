@@ -10,6 +10,7 @@ import {
   materializeDiscordMessage
 } from "../src/connectors/discord.js";
 import { collectRecentContext } from "../src/connectors/context.js";
+import { maxImageBytes } from "../src/connectors/attachments.js";
 
 function messages(values) {
   return new Map(values.map((message) => [message.id, message]));
@@ -49,7 +50,7 @@ function installAttachmentFetch(t) {
       return new Response(`body:${url.at(-1)}`);
     }
     const bytes = url.endsWith("too-large")
-      ? Buffer.alloc(5 * 1024 * 1024 + 1)
+      ? Buffer.alloc(maxImageBytes + 1)
       : Buffer.from(url.split("/").at(-1));
     return { ok: true, status: 200, arrayBuffer: async () => bytes };
   };
@@ -306,6 +307,68 @@ test("keeps the triggering reply when its parent cannot be loaded", async () => 
   assert.deepEqual(collected, [current]);
 });
 
+test("a reply to split Discord text can edit the image posted separately for the same question", async (t) => {
+  const fetches = installAttachmentFetch(t);
+  const user = { id: "user" };
+  const bot = { id: "bot", bot: true };
+  const channel = {
+    isThread: () => false,
+    messages: { fetch: async () => messages([unrelated, image, reply]) }
+  };
+  const question = {
+    id: "question", author: user, content: "draw", createdTimestamp: 90, attachments: discordFiles(0, ["original"])
+  };
+  const first = {
+    id: "first", author: bot, content: "Here", channel, createdTimestamp: 100,
+    attachments: messages([]),
+    reference: { messageId: question.id }, fetchReference: async () => question
+  };
+  const second = {
+    id: "second", author: bot, content: "it is", channel, createdTimestamp: 110,
+    attachments: messages([]),
+    reference: { messageId: first.id }, fetchReference: async () => first
+  };
+  const image = {
+    id: "image", author: bot, attachments: discordFiles(0, ["generated"]), createdTimestamp: 130,
+    reference: { messageId: question.id }
+  };
+  const unrelated = {
+    id: "other", author: bot, attachments: discordFiles(0, ["unrelated"]), createdTimestamp: 120,
+    reference: { messageId: "other-question" }
+  };
+  const reply = {
+    id: "reply", author: user, content: "make it blue", channel, createdTimestamp: 200,
+    attachments: messages([]),
+    reference: { messageId: second.id }, fetchReference: async () => second
+  };
+  const context = await buildDiscordContext(reply, bot.id, 20_000);
+  assert.deepEqual(fetches.map(({ url }) => url), ["https://files.test/original", "https://files.test/generated"]);
+  const imageUrl = `data:image/png;base64,${Buffer.from("generated").toString("base64")}`;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    if (url.endsWith("/images/edits")) return Response.json({ data: [{ b64_json: "YQ==" }] });
+    const firstRound = requests.length === 1;
+    const delta = firstRound ? { tool_calls: [{
+      index: 0, id: "edit", type: "function",
+      function: { name: "generate_image", arguments: JSON.stringify({ prompt: "blue", num_last_images_to_include: 1 }) }
+    }] } : { content: "Done" };
+    const choices = [{ delta, finish_reason: firstRound ? "tool_calls" : "stop" }];
+    return new Response(`data: ${JSON.stringify({ choices })}\n\n`);
+  };
+  const providerConfig = { api: "chat-completions", baseUrl: "https://provider.test/v1" };
+  await createAiResponse(context, {
+    models: [{ provider: "local", name: "model", providerConfig }], imageGeneration: true
+  });
+  assert.deepEqual(requests[0].messages.slice(-7, -3), [
+    { role: "assistant", content: "Here" },
+    { role: "assistant", content: "it is" },
+    { role: "assistant", content: "[APP_ASSISTANT_IMAGES_FOLLOW]" },
+    { role: "user", content: [{ type: "image_url", image_url: { url: imageUrl } }] }
+  ]);
+  assert.deepEqual(requests[1].images, [{ image_url: imageUrl }]);
+});
+
 test("bridges a new thread to the starter reply chain and excludes the system proxy", async (t) => {
   const originalFetch = globalThis.fetch;
   const attachmentFetches = [];
@@ -475,23 +538,6 @@ test("never materializes Discord system messages", async () => {
   assert.equal(attachmentReads, 0);
 });
 
-test("excludes a descriptionless assistant image-only message", async () => {
-  const result = await materializeDiscordMessage({
-    system: false,
-    content: "",
-    author: { id: "bot", bot: true },
-    embeds: [],
-    attachments: messages([{
-      id: "generated",
-      name: "generated.png",
-      contentType: "image/png",
-      url: "https://files.test/generated"
-    }])
-  }, "bot");
-
-  assert.equal(result, null);
-});
-
 test("terminates reply ancestry cycles without duplicating candidates", async () => {
   const first = {
     id: "first",
@@ -647,7 +693,7 @@ test("uses all Discord text files for budgeting and loads images only from selec
   assert.ok(!fetchCalls.some(({ url }) => url.endsWith("old-image")));
 });
 
-test("keeps supported Discord images on their source user turns and skips unsupported and assistant images", async (t) => {
+test("keeps supported Discord images on their source turns and skips unsupported images", async (t) => {
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url) => {
@@ -701,20 +747,25 @@ test("keeps supported Discord images on their source user turns and skips unsupp
 
   const context = await buildDiscordContext(current, "bot", 20_000);
 
-  assert.equal(context.length, 2);
+  assert.equal(context.length, 3);
   assert.deepEqual(context[0].content, [
     { type: "input_text", text: "older request" },
     { type: "input_image", image_url: "data:image/png;base64,Zw==" }
   ]);
-  assert.deepEqual(context[1].content.map((part) => part.type), [
+  assert.equal(context[1].role, "assistant");
+  assert.deepEqual(context[1].content, [
+    { type: "input_image", image_url: "data:image/png;base64,Zw==" }
+  ]);
+  assert.deepEqual(context[2].content.map((part) => part.type), [
     "input_text", "input_image", "input_image", "input_image"
   ]);
   assert.deepEqual(
-    context[1].content.slice(1).map((part) => part.image_url.split(";")[0]),
+    context[2].content.slice(1).map((part) => part.image_url.split(";")[0]),
     ["data:image/jpeg", "data:image/gif", "data:image/webp"]
   );
   assert.deepEqual(calls, [
     "https://files.test/older-png",
+    "https://files.test/assistant-png",
     "https://files.test/current-jpeg",
     "https://files.test/current-gif",
     "https://files.test/current-webp"
@@ -758,17 +809,14 @@ test("fails a Discord image-only current request with only unsupported images be
   assert.equal(fetches, 0);
 });
 
-test("carries Discord past and current images through to their marked Anthropic request segments", async (t) => {
+test("keeps a full-size Discord thread image from the bot separate from user requests in Anthropic", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalApiKey = process.env.ANTHROPIC_API_KEY;
+  const generated = Buffer.alloc(maxImageBytes);
   let providerBody;
   globalThis.fetch = async (url, init) => {
     if (String(url).startsWith("https://files.test/")) {
-      return {
-        ok: true,
-        status: 200,
-        arrayBuffer: async () => Buffer.from(String(url).split("/").at(-1))
-      };
+      return new Response(url.endsWith("generated") ? generated : Buffer.from(url.split("/").at(-1)));
     }
     if (String(url).includes("api.anthropic.com")) {
       providerBody = JSON.parse(init.body);
@@ -794,12 +842,14 @@ test("carries Discord past and current images through to their marked Anthropic 
     content: "older request",
     author: { id: "user" },
     embeds: [],
-    attachments: messages([{
-      id: "older-image",
-      name: "older.png",
-      contentType: "image/png",
-      url: "https://files.test/older-image"
-    }])
+    attachments: discordFiles(0, ["older-image"])
+  };
+  const assistant = {
+    id: "assistant",
+    createdTimestamp: 150,
+    author: { id: "bot", bot: true },
+    embeds: [{ description: "generated landscape" }],
+    attachments: discordFiles(0, ["generated"])
   };
   const current = {
     id: "current",
@@ -807,17 +857,12 @@ test("carries Discord past and current images through to their marked Anthropic 
     content: "current request",
     author: { id: "user" },
     embeds: [],
-    attachments: messages([{
-      id: "current-image",
-      name: "current.png",
-      contentType: "image/png",
-      url: "https://files.test/current-image"
-    }])
+    attachments: discordFiles(0, ["current-image"])
   };
   current.channel = {
-    type: 1,
-    isThread: () => false,
-    messages: { fetch: async () => messages([current, older]) }
+    isThread: () => true,
+    messages: { fetch: async () => messages([assistant]) },
+    fetchStarterMessage: async () => older
   };
 
   const context = await buildDiscordContext(current, "bot", 20_000);
@@ -827,7 +872,7 @@ test("carries Discord past and current images through to their marked Anthropic 
   });
 
   assert.deepEqual(providerBody.messages.map(({ role }) => role), [
-    "user", "assistant", "user", "assistant", "user"
+    "user", "assistant", "user", "assistant", "user", "assistant", "user"
   ]);
   assert.deepEqual(providerBody.messages[0].content, [
     { type: "text", text: "[APP_CONTEXT_PROTOCOL_START]" }
@@ -835,7 +880,12 @@ test("carries Discord past and current images through to their marked Anthropic 
   assert.deepEqual(providerBody.messages[1].content.at(-1), {
     type: "text", text: "[APP_ORIGINAL_USER_TURN_FOLLOWS]"
   });
-  assert.deepEqual(providerBody.messages[3].content.at(-1), {
+  assert.deepEqual(providerBody.messages[3].content, [
+    { type: "text", text: "generated landscape" },
+    { type: "text", text: "[APP_ASSISTANT_IMAGES_FOLLOW]" }
+  ]);
+  assert.equal(providerBody.messages[4].content[0].source.data, generated.toString("base64"));
+  assert.deepEqual(providerBody.messages[5].content.at(-1), {
     type: "text", text: "[APP_ORIGINAL_USER_TURN_FOLLOWS]"
   });
   assert.equal(providerBody.system.includes("[APP_CONTEXT_PROTOCOL_START]"), true);
@@ -843,7 +893,7 @@ test("carries Discord past and current images through to their marked Anthropic 
   assert.deepEqual(providerBody.messages[2].content.map((part) => part.type), [
     "text", "text", "image"
   ]);
-  assert.deepEqual(providerBody.messages[4].content.map((part) => part.type), [
+  assert.deepEqual(providerBody.messages[6].content.map((part) => part.type), [
     "text", "text", "image"
   ]);
   assert.equal(
@@ -851,7 +901,7 @@ test("carries Discord past and current images through to their marked Anthropic 
     `[APP_USER_TURN_SENT_AT] ${new Date(100)}`
   );
   assert.equal(
-    providerBody.messages[4].content[0].text,
+    providerBody.messages[6].content[0].text,
     `[APP_USER_TURN_SENT_AT] ${new Date(200)}`
   );
   assert.equal(
@@ -859,7 +909,7 @@ test("carries Discord past and current images through to their marked Anthropic 
     Buffer.from("older-image").toString("base64")
   );
   assert.equal(
-    providerBody.messages[4].content[2].source.data,
+    providerBody.messages[6].content[2].source.data,
     Buffer.from("current-image").toString("base64")
   );
 });

@@ -1,8 +1,8 @@
 import { AttachmentBuilder, Client, EmbedBuilder, GatewayIntentBits, Partials } from "discord.js";
 import { createAiResponse } from "../ai.js";
-import { isTextLike, fetchTextAttachmentBlock } from "./attachments.js";
+import { isTextLike, fetchTextAttachmentBlock, maxImageBytes } from "./attachments.js";
 import {
-  attachImagesToUserTurns,
+  attachImagesToTurns,
   collectRecentContext,
   CurrentUserImageLoadError
 } from "./context.js";
@@ -149,8 +149,11 @@ export async function deliverDiscordFiles(message, { files } = {}) {
   }
 }
 
-async function scanDiscordBotChunks(seedMessage, botUserId, cutoffTimestamp) {
+async function scanDiscordBotChunks(chunks, botUserId, cutoffTimestamp) {
   const result = [];
+  // The newest known chunk starts the scan, but only the first references the question.
+  const seedMessage = chunks[0];
+  const questionId = chunks.at(-1).reference?.messageId;
   let lastId = seedMessage.id;
   let cursor = seedMessage.id;
   while (true) {
@@ -171,12 +174,16 @@ async function scanDiscordBotChunks(seedMessage, botUserId, cutoffTimestamp) {
         reachedCutoff = true;
         break;
       }
-      if (
-        message.author?.id === botUserId &&
-        message?.reference?.messageId === lastId
-      ) {
+      if (message.author?.id !== botUserId) {
+        continue;
+      }
+      const referenceId = message.reference?.messageId;
+      if (referenceId === lastId) {
         result.push(message);
         lastId = message.id;
+      } else if (questionId && referenceId === questionId && hasDiscordImageAttachment(message)) {
+        // Image uploads reply to the original question, independently of text chunks.
+        result.push(message);
       }
     }
 
@@ -189,11 +196,12 @@ async function scanDiscordBotChunks(seedMessage, botUserId, cutoffTimestamp) {
   return result;
 }
 
-export async function* collectDiscordReplyCandidates(message, botUserId) {
-  yield message;
+export async function* collectDiscordReplyCandidates(message, botUserId, cutoffTimestamp) {
   const seen = new Set([`${message.channelId}:${message.id}`]);
-  let current = message;
-  while (current.reference?.messageId) {
+  async function fetchParent(current) {
+    if (!current.reference?.messageId) {
+      return null;
+    }
     let parent;
     try {
       parent = await current.fetchReference();
@@ -202,33 +210,41 @@ export async function* collectDiscordReplyCandidates(message, botUserId) {
         `[discord][reply_chain] fetch failed id=${current.reference.messageId}`,
         error
       );
-      break;
+      return null;
     }
 
     const parentKey = `${parent.channelId}:${parent.id}`;
     if (seen.has(parentKey)) {
-      break;
+      return null;
+    }
+    seen.add(parentKey);
+    return parent;
+  }
+
+  let current = message;
+  while (current) {
+    if (current.author?.id !== botUserId || hasDiscordImageAttachment(current)) {
+      yield current;
+      cutoffTimestamp = current.createdTimestamp || Number.POSITIVE_INFINITY;
+      current = await fetchParent(current);
+      continue;
     }
 
-    if (parent.author?.id === botUserId) {
-      const forwardChunks = await scanDiscordBotChunks(
-        parent,
-        botUserId,
-        current.createdTimestamp || Number.POSITIVE_INFINITY
-      );
-      for (let index = forwardChunks.length - 1; index >= 0; index--) {
-        const chunk = forwardChunks[index];
-        const chunkKey = `${chunk.channelId}:${chunk.id}`;
-        if (!seen.has(chunkKey)) {
-          seen.add(chunkKey);
-          yield chunk;
-        }
+    const chunks = [];
+    do {
+      chunks.push(current);
+      current = await fetchParent(current);
+    } while (current?.author?.id === botUserId);
+
+    const forwardChunks = await scanDiscordBotChunks(chunks, botUserId, cutoffTimestamp);
+    for (const chunk of forwardChunks.reverse()) {
+      const chunkKey = `${chunk.channelId}:${chunk.id}`;
+      if (!seen.has(chunkKey)) {
+        seen.add(chunkKey);
+        yield chunk;
       }
     }
-
-    seen.add(parentKey);
-    yield parent;
-    current = parent;
+    yield* chunks;
   }
 }
 
@@ -300,7 +316,7 @@ export async function* collectDiscordThreadCandidates(message, botUserId) {
     }
   }
 
-  for await (const candidate of collectDiscordReplyCandidates(root, botUserId)) {
+  for await (const candidate of collectDiscordReplyCandidates(root, botUserId, message.createdTimestamp)) {
     const candidateKey = `${candidate.channelId}:${candidate.id}`;
     if (!seen.has(candidateKey)) {
       seen.add(candidateKey);
@@ -362,9 +378,6 @@ export async function materializeDiscordMessage(message, botUserId) {
   }
 
   const finalContent = [content, ...blocks].filter(Boolean).join("\n\n");
-  if (!finalContent && role === "assistant") {
-    return null;
-  }
   if (!finalContent && !hasDiscordImageAttachment(message)) {
     return null;
   }
@@ -397,7 +410,6 @@ function listDiscordImages(message) {
 }
 
 async function fetchDiscordImageAsDataUrl(candidate) {
-  const maxImageBytes = 5 * 1024 * 1024;
   const attachment = candidate.source;
   const attachmentUrl = attachment?.url;
   if (!attachmentUrl) {
@@ -437,7 +449,7 @@ export async function buildDiscordContext(message, botUserId, maxContextBytes) {
   );
   const context = selected.map(({ role, content, timestamp }) => ({ role, content, timestamp }));
 
-  return await attachImagesToUserTurns(
+  return await attachImagesToTurns(
     context,
     selected.map(({ source }) => source),
     listDiscordImages,

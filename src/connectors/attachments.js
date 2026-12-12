@@ -1,4 +1,6 @@
 export const maxTextFileChars = 50000;
+// The same history can reach Claude, which accepts 10 MB per base64-encoded image.
+export const maxImageBytes = 7_500_000;
 
 const textMimeAllowlist = new Set([
   "application/json",

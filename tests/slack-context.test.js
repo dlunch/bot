@@ -10,10 +10,10 @@ import {
   buildSlackContext,
   collectSlackDirectCandidates,
   collectSlackThreadCandidates,
-  materializeSlackMessage,
   startSlackBot
 } from "../src/connectors/slack.js";
 import { collectRecentContext } from "../src/connectors/context.js";
+import { maxImageBytes } from "../src/connectors/attachments.js";
 
 function slackFiles(textCount, imageNames = []) {
   const files = [];
@@ -22,7 +22,7 @@ function slackFiles(textCount, imageNames = []) {
       id: `text-${index}`,
       name: `file-${index}.txt`,
       mimetype: "text/plain",
-      url_private_download: `https://files.test/text-${index}`
+      url_private_download: `https://files.slack.com/text-${index}`
     });
   }
   for (const name of imageNames) {
@@ -30,7 +30,7 @@ function slackFiles(textCount, imageNames = []) {
       id: name,
       name: `${name}.png`,
       mimetype: "image/png",
-      url_private_download: `https://files.test/${name}`
+      url_private_download: `https://files.slack.com/${name}`
     });
   }
   return files;
@@ -49,7 +49,7 @@ function installSlackFileFetch(t) {
       return new Response(`body:${url.at(-1)}`);
     }
     const bytes = url.endsWith("too-large")
-      ? Buffer.alloc(5 * 1024 * 1024 + 1)
+      ? Buffer.alloc(maxImageBytes + 1)
       : Buffer.from(url.split("/").at(-1));
     return { ok: true, status: 200, arrayBuffer: async () => bytes };
   };
@@ -434,22 +434,7 @@ test("uses all Slack text files for budgeting and loads images only from selecte
   assert.ok(!fetchCalls.some(({ url }) => url.endsWith("old-image")));
 });
 
-test("excludes a descriptionless assistant Slack image-only message", async () => {
-  const result = await materializeSlackMessage({
-    text: "",
-    bot_id: "B1",
-    files: [{
-      id: "generated",
-      name: "generated.png",
-      mimetype: "image/png",
-      url_private_download: "https://files.test/generated"
-    }]
-  }, "bot", "xoxb-test");
-
-  assert.equal(result, null);
-});
-
-test("keeps supported Slack images on their source user turns and skips unsupported and assistant images", async (t) => {
+test("keeps supported Slack images on their source turns and skips unsupported images", async (t) => {
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, options) => {
@@ -464,7 +449,7 @@ test("keeps supported Slack images on their source user turns and skips unsuppor
     id,
     name: `${id}.img`,
     mimetype,
-    url_private_download: `https://files.test/${id}`
+    url_private_download: `https://files.slack.com/${id}`
   });
   const older = {
     channel: "D1",
@@ -478,7 +463,10 @@ test("keeps supported Slack images on their source user turns and skips unsuppor
     ts: "200.000001",
     text: "",
     bot_id: "B1",
-    files: [file("assistant-png", "image/png")]
+    files: [
+      file("assistant-png", "image/png"),
+      { mimetype: "image/png", url_private: "https://files.slack.com.example.org/external.png" }
+    ]
   };
   const event = {
     channel: "D1",
@@ -509,20 +497,25 @@ test("keeps supported Slack images on their source user turns and skips unsuppor
     withRetry: async (action) => action()
   });
 
-  assert.equal(context.length, 2);
+  assert.equal(context.length, 3);
   assert.deepEqual(context[0].content, [
     { type: "input_text", text: "older request" },
     { type: "input_image", image_url: "data:image/png;base64,Zw==" }
   ]);
+  assert.equal(context[1].role, "assistant");
+  assert.deepEqual(context[1].content, [
+    { type: "input_image", image_url: "data:image/png;base64,Zw==" }
+  ]);
   assert.deepEqual(
-    context[1].content.slice(1).map((part) => part.image_url.split(";")[0]),
+    context[2].content.slice(1).map((part) => part.image_url.split(";")[0]),
     ["data:image/jpeg", "data:image/gif", "data:image/webp"]
   );
   assert.deepEqual(calls.map(({ url }) => url), [
-    "https://files.test/older-png",
-    "https://files.test/current-jpeg",
-    "https://files.test/current-gif",
-    "https://files.test/current-webp"
+    "https://files.slack.com/older-png",
+    "https://files.slack.com/assistant-png",
+    "https://files.slack.com/current-jpeg",
+    "https://files.slack.com/current-gif",
+    "https://files.slack.com/current-webp"
   ]);
   for (const call of calls) {
     assert.equal(call.options.headers.Authorization, "Bearer xoxb-test");
@@ -550,7 +543,7 @@ test("fails a Slack image-only current request with only unsupported images befo
       id: "unsupported",
       name: "misleading.txt",
       mimetype: " IMAGE/AVIF ; charset=binary ",
-      url_private_download: "https://files.test/unsupported"
+      url_private_download: "https://files.slack.com/unsupported"
     }]
   };
   const client = {
@@ -605,7 +598,7 @@ test("asks for a supported image again when a Slack image-only DM request cannot
       id: "unsupported",
       name: "image.avif",
       mimetype: "image/avif",
-      url_private_download: "https://files.test/unsupported"
+      url_private_download: "https://files.slack.com/unsupported"
     }]
   };
 
@@ -620,7 +613,7 @@ test("asks for a supported image again when a Slack image-only DM request cannot
   assert.equal(Object.hasOwn(posted[0], "thread_ts"), false);
 });
 
-test("carries Slack past and current images through to their delimited Codex request segments", async (t) => {
+test("keeps Slack thread images from the bot separate from user requests in Codex", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalAuthFile = process.env.CODEX_AUTH_FILE;
   const originalAccessToken = process.env.CODEX_ACCESS_TOKEN;
@@ -633,7 +626,7 @@ test("carries Slack past and current images through to their delimited Codex req
   ].join(".");
   let providerBody;
   globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith("https://files.test/")) {
+    if (String(url).startsWith("https://files.slack.com/")) {
       return {
         ok: true,
         status: 200,
@@ -682,7 +675,7 @@ test("carries Slack past and current images through to their delimited Codex req
     id,
     name: `${id}.png`,
     mimetype: "image/png",
-    url_private_download: `https://files.test/${id}`
+    url_private_download: `https://files.slack.com/${id}`
   });
   const older = {
     channel: "D1",
@@ -691,9 +684,16 @@ test("carries Slack past and current images through to their delimited Codex req
     user: "user",
     files: [file("older-image")]
   };
+  const assistant = {
+    subtype: "file_share",
+    ts: "150.000001",
+    text: "generated landscape",
+    user: "bot",
+    files: [file("generated")]
+  };
   const event = {
     channel: "D1",
-    channel_type: "im",
+    thread_ts: older.ts,
     ts: "200.000001",
     text: "current request",
     user: "user",
@@ -701,8 +701,8 @@ test("carries Slack past and current images through to their delimited Codex req
   };
   const client = {
     conversations: {
-      history: async () => ({
-        messages: [event, older],
+      replies: async () => ({
+        messages: [older, assistant, event],
         response_metadata: { next_cursor: "" }
       })
     }
@@ -717,17 +717,22 @@ test("carries Slack past and current images through to their delimited Codex req
   await createAiResponse(context, { models: [{ provider: "codex", name: "gpt-5" }], emptyRetryCount: 0 });
 
   assert.deepEqual(providerBody.input.map(({ role }) => role), [
-    "user", "assistant", "user", "user", "assistant", "user", "user"
+    "user", "assistant", "user", "user", "assistant", "assistant", "user", "assistant", "user", "user"
   ]);
   assert.equal(providerBody.input[0].content, "[APP_CONTEXT_PROTOCOL_START]");
   assert.equal(providerBody.input[1].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
   assert.equal(providerBody.input[2].content, `[APP_USER_TURN_SENT_AT] ${new Date(100_000)}`);
-  assert.equal(providerBody.input[4].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
-  assert.equal(providerBody.input[5].content, `[APP_USER_TURN_SENT_AT] ${new Date(200_000)}`);
+  assert.equal(providerBody.input[4].content, "generated landscape");
+  assert.equal(providerBody.input[5].content, "[APP_ASSISTANT_IMAGES_FOLLOW]");
+  assert.deepEqual(providerBody.input[6].content, [
+    { type: "input_image", image_url: `data:image/png;base64,${Buffer.from("generated").toString("base64")}` }
+  ]);
+  assert.equal(providerBody.input[7].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
+  assert.equal(providerBody.input[8].content, `[APP_USER_TURN_SENT_AT] ${new Date(200_000)}`);
   assert.deepEqual(providerBody.input[3].content.map((part) => part.type), [
     "input_text", "input_image"
   ]);
-  assert.deepEqual(providerBody.input[6].content.map((part) => part.type), [
+  assert.deepEqual(providerBody.input[9].content.map((part) => part.type), [
     "input_text", "input_image"
   ]);
   assert.equal(
@@ -735,7 +740,7 @@ test("carries Slack past and current images through to their delimited Codex req
     `data:image/png;base64,${Buffer.from("older-image").toString("base64")}`
   );
   assert.equal(
-    providerBody.input[6].content[1].image_url,
+    providerBody.input[9].content[1].image_url,
     `data:image/png;base64,${Buffer.from("current-image").toString("base64")}`
   );
 });
