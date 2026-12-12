@@ -476,7 +476,7 @@ test("later Responses API requests preserve the prior conversation payload as an
   );
 });
 
-test("onFile appends attach_file guidance to the system prompt", async () => {
+test("onFile places attach_file guidance between the conversation rules and the service prompt", async () => {
   const bodies = [];
   const fetchMock = installFetchMock(
     makeResponsesFetchHandler((url, init) => {
@@ -492,7 +492,7 @@ test("onFile appends attach_file guidance to the system prompt", async () => {
       emptyRetryCount: 0,
       onFile: () => {}
     });
-    assert.ok(bodies[0].instructions.startsWith("base prompt"), "original prompt kept");
+    assert.ok(bodies[0].instructions.endsWith("\n\nbase prompt"));
     assert.ok(
       bodies[0].instructions.includes(protocolPreamble) &&
         bodies[0].instructions.includes(userTurnDelimiter) &&
@@ -505,7 +505,7 @@ test("onFile appends attach_file guidance to the system prompt", async () => {
       { role: "user", content: protocolPreamble },
       { role: "assistant", content: userTurnDelimiter }
     ]);
-    assert.ok(bodies[0].instructions.includes("attach_file"), "guidance must be appended");
+    assert.ok(bodies[0].instructions.includes("attach_file"));
     assert.ok(
       bodies[0].instructions.includes("Before calling attach_file, first write and stream"),
       "guidance must require body text before the tool call"
@@ -653,7 +653,7 @@ test("multiple file calls in one attempt mark only the first event", async () =>
   }
 });
 
-test("without onFile appends only conversation boundary guidance", async () => {
+test("without onFile only conversation boundary guidance precedes the service prompt", async () => {
   const bodies = [];
   const fetchMock = installFetchMock(
     makeResponsesFetchHandler((url, init) => {
@@ -668,7 +668,7 @@ test("without onFile appends only conversation boundary guidance", async () => {
       systemPrompt: "base prompt",
       emptyRetryCount: 0
     });
-    assert.ok(bodies[0].instructions.startsWith("base prompt\n\n"));
+    assert.ok(bodies[0].instructions.endsWith("\n\nbase prompt"));
     assert.equal(bodies[0].input[0].content, protocolPreamble);
     assert.equal(bodies[0].input[1].content, userTurnDelimiter);
     assert.ok(bodies[0].instructions.includes(protocolPreamble));
@@ -679,7 +679,7 @@ test("without onFile appends only conversation boundary guidance", async () => {
   }
 });
 
-test("createAiResponse appends boundary guidance to the default prompt exactly once", async () => {
+test("createAiResponse prepends boundary guidance to the default prompt exactly once", async () => {
   const bodies = [];
   const fetchMock = installFetchMock(
     makeResponsesFetchHandler((url, init) => {
@@ -694,8 +694,8 @@ test("createAiResponse appends boundary guidance to the default prompt exactly o
       emptyRetryCount: 0
     });
     assert.ok(
-      bodies[0].instructions.startsWith(
-        "You are a concise and helpful assistant. Continue the conversation naturally using the context."
+      bodies[0].instructions.endsWith(
+        "\n\nYou are a concise and helpful assistant. Continue the conversation naturally using the context."
       )
     );
     assert.equal(

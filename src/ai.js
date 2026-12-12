@@ -700,12 +700,11 @@ export async function createAiResponse(context, options = {}) {
     typeof options.systemPrompt === "string" && options.systemPrompt.trim()
       ? options.systemPrompt.trim()
       : defaultSystemPrompt;
-  // Connectors never manage provider guidance. Compose it once so retries,
-  // model fallback, and tool rounds all preserve the same boundaries.
+  // Keep shared guidance first so services can reuse the same prompt cache prefix.
   const systemPrompt = [
-    resolvedSystemPrompt,
     conversationBoundaryGuidance,
-    ...(userOnFile ? [attachFileGuidance] : [])
+    ...(userOnFile ? [attachFileGuidance] : []),
+    resolvedSystemPrompt
   ].join("\n\n");
 
   const emptyRetryCount = Number.isFinite(Number(options.emptyRetryCount))
