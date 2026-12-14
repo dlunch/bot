@@ -776,6 +776,7 @@ test("the Responses API streams and replays search and file tool calls", async (
     });
     const body = JSON.parse(init.body);
     assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+    assert.deepEqual(body.cache_control, { type: "ephemeral" });
     assert.deepEqual(body.reasoning, { effort: "high" });
     assert.deepEqual(
       body.tools.map((tool) => tool.name || tool.type), ["web_search", "generate_image", "attach_file"]
@@ -836,6 +837,7 @@ test("Chat Completions streams text and follows up interleaved file calls by ind
   assert.equal(init.headers.Authorization, undefined);
   const body = JSON.parse(init.body);
   assert.equal(body.reasoning_effort, "medium");
+  assert.deepEqual(body.cache_control, { type: "ephemeral" });
   assert.deepEqual(body.web_search_options, {});
   assert.deepEqual(body.tools.map((tool) => tool.function.name), ["generate_image", "attach_file"]);
   assert.equal(body.messages[0].role, "system");

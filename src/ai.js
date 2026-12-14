@@ -494,6 +494,8 @@ async function callResponses(entry, context, systemPrompt, onDelta, options) {
         : {}),
       instructions: systemPrompt,
       input,
+      // Providers without automatic caching place a breakpoint at the last cacheable block.
+      cache_control: { type: "ephemeral" },
       tools,
       tool_choice: "auto",
       parallel_tool_calls: false,
@@ -597,6 +599,8 @@ async function callChatCompletions(entry, context, systemPrompt, onDelta, option
   const body = {
     model,
     messages,
+    // Providers without automatic caching place a breakpoint at the last cacheable block.
+    cache_control: { type: "ephemeral" },
     stream: true,
     reasoning_effort: options.reasoningEffort,
     ...(options.webSearch ? { web_search_options: {} } : {}),
