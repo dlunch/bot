@@ -1,6 +1,6 @@
 import SlackBolt from "@slack/bolt";
 import { createAiResponse } from "../ai.js";
-import { isTextLike, fetchTextAttachmentBlock, maxImageBytes } from "./attachments.js";
+import { isTextLike, fetchTextAttachmentBlock, imageDataUrl, maxImageBytes } from "./attachments.js";
 import {
   attachImagesToTurns,
   collectRecentContext,
@@ -346,7 +346,7 @@ async function fetchSlackImageAsDataUrl(candidate, botToken) {
       console.warn(`[slack][image_fetch] skipping large file id=${file.id} bytes=${bytes.byteLength}`);
       return null;
     }
-    return `data:${candidate.mediaType};base64,${Buffer.from(bytes).toString("base64")}`;
+    return imageDataUrl(bytes, candidate.mediaType);
   } catch (error) {
     console.warn(`[slack][image_fetch] failed id=${file?.id}`, error);
     return null;

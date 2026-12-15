@@ -1,6 +1,6 @@
 import { AttachmentBuilder, Client, EmbedBuilder, GatewayIntentBits, Partials } from "discord.js";
 import { createAiResponse } from "../ai.js";
-import { isTextLike, fetchTextAttachmentBlock, maxImageBytes } from "./attachments.js";
+import { isTextLike, fetchTextAttachmentBlock, imageDataUrl, maxImageBytes } from "./attachments.js";
 import {
   attachImagesToTurns,
   collectRecentContext,
@@ -428,7 +428,7 @@ async function fetchDiscordImageAsDataUrl(candidate) {
       );
       return null;
     }
-    return `data:${candidate.mediaType};base64,${Buffer.from(bytes).toString("base64")}`;
+    return imageDataUrl(bytes, candidate.mediaType);
   } catch (error) {
     console.warn(`[discord][image_fetch] failed id=${attachment?.id}`, error);
     return null;

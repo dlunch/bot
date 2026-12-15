@@ -7,8 +7,10 @@ import assert from "node:assert/strict";
 import {
   isTextLike,
   fetchTextAttachmentBlock,
+  imageDataUrl,
   maxTextFileChars
 } from "../src/connectors/attachments.js";
+import { pngImage, animatedGif } from "./fixtures/images.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -170,4 +172,17 @@ test("(B6) forwards auth headers to fetch", async () => {
     }
   );
   assert.deepEqual(seen, { headers: { Authorization: "Bearer tok" } });
+});
+
+test("imageDataUrl: labels images by their bytes instead of the declared type", () => {
+  const cases = [
+    [pngImage, "image/webp", "image/png"],
+    [animatedGif, "image/png", "image/gif"],
+    [Buffer.from([0xff, 0xd8, 0xff, 0xe0]), "image/png", "image/jpeg"],
+    [Buffer.from("RIFF\0\0\0\0WEBPVP8 ", "latin1"), "image/png", "image/webp"],
+    [Buffer.from("unrecognized"), "image/png", "image/png"]
+  ];
+  for (const [bytes, declared, expected] of cases) {
+    assert.equal(imageDataUrl(bytes, declared), `data:${expected};base64,${bytes.toString("base64")}`);
+  }
 });
