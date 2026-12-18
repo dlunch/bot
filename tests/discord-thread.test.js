@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { responsesModel, chatModel, responsesStream } from "./fixtures/providers.js";
 import { animatedGif } from "./fixtures/images.js";
 
-import { Client } from "discord.js";
+import { Client, MessageReferenceType } from "discord.js";
 import { startDiscordBot } from "../src/connectors/discord.js";
 
 async function startDiscordHarness(
@@ -326,6 +326,22 @@ test("omits reply payloads from thread file progress, placeholder, and delivery"
   }
 });
 
+test("answers mentionless replies to the bot but not forwards of its messages", async (t) => {
+  const listener = await startDiscordHarness(t, async () => responsesStream([{ type: "response.output_text.delta", delta: "answer" }]));
+  const botMessage = { id: "bot-answer", author: { id: "bot" }, content: "earlier", embeds: [], attachments: new Map() };
+
+  for (const [type, answered] of [[MessageReferenceType.Default, true], [MessageReferenceType.Forward, false]]) {
+    const { message, calls } = createDiscordMessage({ inThread: false });
+    message.mentions = { has: () => false };
+    message.reference = { messageId: botMessage.id, type };
+    message.fetchReference = async () => botMessage;
+
+    await listener(message);
+
+    assert.equal(calls.reply.length, answered ? 1 : 0);
+  }
+});
+
 test("continues mentionless threads when the starter ancestry contains the bot", async (t) => {
   let parentForwardFetches = 0;
   let contextStarted = false;
@@ -418,6 +434,25 @@ test("continues mentionless threads when the starter ancestry contains the bot",
   assert.deepEqual(calls.reply, []);
   assert.equal(calls.send.at(-1).content, "continued");
   assert.equal(Object.hasOwn(calls.send.at(-1), "reply"), false);
+});
+
+test("ignores mentionless thread messages when the starter only forwards a bot message", async (t) => {
+  const listener = await startDiscordHarness(t);
+  const { message, calls } = createDiscordMessage();
+  message.mentions.has = () => false;
+  const botAnswer = { id: "answer", author: { id: "bot" } };
+  message.channel.fetchStarterMessage = async () => ({
+    id: "starter",
+    author: { id: "user" },
+    mentions: { has: () => false },
+    reference: { messageId: botAnswer.id, type: MessageReferenceType.Forward },
+    fetchReference: async () => botAnswer
+  });
+
+  await listener(message);
+
+  assert.equal(calls.react, 0);
+  assert.deepEqual(calls.send, []);
 });
 
 test("applies thread and channel reply policy to image progress, placeholder, and delivery", async (t) => {

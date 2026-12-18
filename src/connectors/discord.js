@@ -1,4 +1,11 @@
-import { AttachmentBuilder, Client, EmbedBuilder, GatewayIntentBits, Partials } from "discord.js";
+import {
+  AttachmentBuilder,
+  Client,
+  EmbedBuilder,
+  GatewayIntentBits,
+  MessageReferenceType,
+  Partials
+} from "discord.js";
 import { createAiResponse } from "../ai.js";
 import { isTextLike, fetchTextAttachmentBlock, imageDataUrl, maxImageBytes } from "./attachments.js";
 import {
@@ -149,6 +156,11 @@ export async function deliverDiscordFiles(message, { files } = {}) {
   }
 }
 
+// Forwards also carry a message reference, but they quote a message rather than reply to it.
+function isDiscordReply(message) {
+  return Boolean(message.reference?.messageId) && message.reference.type !== MessageReferenceType.Forward;
+}
+
 async function scanDiscordBotChunks(chunks, botUserId, cutoffTimestamp) {
   const result = [];
   // The newest known chunk starts the scan, but only the first references the question.
@@ -199,7 +211,7 @@ async function scanDiscordBotChunks(chunks, botUserId, cutoffTimestamp) {
 export async function* collectDiscordReplyCandidates(message, botUserId, cutoffTimestamp) {
   const seen = new Set([`${message.channelId}:${message.id}`]);
   async function fetchParent(current) {
-    if (!current.reference?.messageId) {
+    if (!isDiscordReply(current)) {
       return null;
     }
     let parent;
@@ -513,7 +525,7 @@ export async function startDiscordBot(config, options) {
       ) {
         return true;
       }
-      if (!current.reference?.messageId) {
+      if (!isDiscordReply(current)) {
         return false;
       }
 
@@ -550,7 +562,7 @@ export async function startDiscordBot(config, options) {
     // A reply to one of the bot's own messages is a conversation continuation.
     // Discord only adds the replied-to user to mentions when the reply ping is
     // on, so an explicit author check catches the ping-off case too.
-    if (!shouldRespond && message.reference?.messageId) {
+    if (!shouldRespond && isDiscordReply(message)) {
       try {
         const referenced = await message.fetchReference();
         shouldRespond = referenced?.author?.id === client.user.id;
