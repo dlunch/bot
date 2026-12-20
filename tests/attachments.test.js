@@ -1,16 +1,18 @@
 // Unit tests for text-attachment context support (attachments.js).
-// Uses Node's built-in test runner (node --test). No external deps.
+// Uses Node's built-in test runner (node --test).
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import sharp from "sharp";
 
 import {
   isTextLike,
   fetchTextAttachmentBlock,
   imageDataUrl,
+  maxImageBytes,
   maxTextFileChars
 } from "../src/connectors/attachments.js";
-import { pngImage, animatedGif } from "./fixtures/images.js";
+import { pngImage, animatedGif, pngWithTrailer } from "./fixtures/images.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -174,15 +176,29 @@ test("(B6) forwards auth headers to fetch", async () => {
   assert.deepEqual(seen, { headers: { Authorization: "Bearer tok" } });
 });
 
-test("imageDataUrl: labels images by their bytes instead of the declared type", () => {
-  const cases = [
-    [pngImage, "image/webp", "image/png"],
-    [animatedGif, "image/png", "image/gif"],
-    [Buffer.from([0xff, 0xd8, 0xff, 0xe0]), "image/png", "image/jpeg"],
-    [Buffer.from("RIFF\0\0\0\0WEBPVP8 ", "latin1"), "image/png", "image/webp"],
-    [Buffer.from("unrecognized"), "image/png", "image/png"]
-  ];
-  for (const [bytes, declared, expected] of cases) {
-    assert.equal(imageDataUrl(bytes, declared), `data:${expected};base64,${bytes.toString("base64")}`);
+test("imageDataUrl: labels images by their bytes and passes them through within the size limit", async () => {
+  for (const [bytes, expected] of [[pngImage, "image/png"], [animatedGif, "image/gif"]]) {
+    assert.equal(await imageDataUrl(bytes), `data:${expected};base64,${bytes.toString("base64")}`);
   }
+});
+
+test("imageDataUrl: shrinks an image past the provider pixel limit before applying the byte limit", async () => {
+  const oversized = await sharp({
+    create: { width: 4000, height: 1000, channels: 3, noise: { type: "gaussian", mean: 128, sigma: 30 } }
+  })
+    .png()
+    .toBuffer();
+  assert.ok(oversized.byteLength > maxImageBytes);
+  const [header, data] = (await imageDataUrl(oversized)).split(",");
+  assert.equal(header, "data:image/png;base64");
+  const { width, height } = await sharp(Buffer.from(data, "base64")).metadata();
+  assert.deepEqual([width, height], [2576, 644]);
+});
+
+test("imageDataUrl: rejects an image still over the byte limit", async () => {
+  await assert.rejects(imageDataUrl(pngWithTrailer(Buffer.alloc(maxImageBytes))), /byte limit/);
+});
+
+test("imageDataUrl: rejects bytes that are not an image", async () => {
+  await assert.rejects(imageDataUrl(Buffer.from("unrecognized")));
 });

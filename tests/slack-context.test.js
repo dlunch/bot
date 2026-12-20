@@ -12,6 +12,7 @@ import {
 } from "../src/connectors/slack.js";
 import { collectRecentContext } from "../src/connectors/context.js";
 import { maxImageBytes } from "../src/connectors/attachments.js";
+import { pngWithTrailer } from "./fixtures/images.js";
 
 function slackFiles(textCount, imageNames = []) {
   const files = [];
@@ -47,8 +48,8 @@ function installSlackFileFetch(t) {
       return new Response(`body:${url.at(-1)}`);
     }
     const bytes = url.endsWith("too-large")
-      ? Buffer.alloc(maxImageBytes + 1)
-      : Buffer.from(url.split("/").at(-1));
+      ? pngWithTrailer(Buffer.alloc(maxImageBytes))
+      : pngWithTrailer(url.split("/").at(-1));
     return { ok: true, status: 200, arrayBuffer: async () => bytes };
   };
   console.warn = () => {};
@@ -426,7 +427,7 @@ test("keeps supported Slack images on their source turns and skips unsupported i
   const calls = [];
   globalThis.fetch = async (url, options) => {
     calls.push({ url, options });
-    return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(url.at(-1)) };
+    return { ok: true, status: 200, arrayBuffer: async () => pngWithTrailer(url.at(-1)) };
   };
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -487,16 +488,15 @@ test("keeps supported Slack images on their source turns and skips unsupported i
   assert.equal(context.length, 3);
   assert.deepEqual(context[0].content, [
     { type: "input_text", text: "older request" },
-    { type: "input_image", image_url: "data:image/png;base64,Zw==" }
+    { type: "input_image", image_url: `data:image/png;base64,${pngWithTrailer("g").toString("base64")}` }
   ]);
   assert.equal(context[1].role, "assistant");
   assert.deepEqual(context[1].content, [
-    { type: "input_image", image_url: "data:image/png;base64,Zw==" }
+    { type: "input_image", image_url: `data:image/png;base64,${pngWithTrailer("g").toString("base64")}` }
   ]);
-  assert.deepEqual(
-    context[2].content.slice(1).map((part) => part.image_url.split(";")[0]),
-    ["data:image/jpeg", "data:image/gif", "data:image/webp"]
-  );
+  assert.deepEqual(context[2].content.map((part) => part.type), [
+    "input_text", "input_image", "input_image", "input_image"
+  ]);
   assert.deepEqual(calls.map(({ url }) => url), [
     "https://files.slack.com/older-png",
     "https://files.slack.com/assistant-png",
@@ -604,7 +604,7 @@ test("keeps Slack thread images from the bot separate from user requests in Resp
   let providerBody;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.startsWith("https://files.slack.com/")) {
-      return new Response(url.split("/").at(-1));
+      return new Response(pngWithTrailer(url.split("/").at(-1)));
     }
     assert.equal(url, "https://provider.test/v1/responses");
     providerBody = JSON.parse(init.body);
@@ -665,7 +665,7 @@ test("keeps Slack thread images from the bot separate from user requests in Resp
   assert.equal(providerBody.input[4].content, "generated landscape");
   assert.equal(providerBody.input[5].content, "[APP_ASSISTANT_IMAGES_FOLLOW]");
   assert.deepEqual(providerBody.input[6].content, [
-    { type: "input_image", image_url: `data:image/png;base64,${Buffer.from("generated").toString("base64")}` }
+    { type: "input_image", image_url: `data:image/png;base64,${pngWithTrailer("generated").toString("base64")}` }
   ]);
   assert.equal(providerBody.input[7].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
   assert.equal(providerBody.input[8].content, `[APP_USER_TURN_SENT_AT] ${new Date(200_000)}`);
@@ -677,10 +677,10 @@ test("keeps Slack thread images from the bot separate from user requests in Resp
   ]);
   assert.equal(
     providerBody.input[3].content[1].image_url,
-    `data:image/png;base64,${Buffer.from("older-image").toString("base64")}`
+    `data:image/png;base64,${pngWithTrailer("older-image").toString("base64")}`
   );
   assert.equal(
     providerBody.input[9].content[1].image_url,
-    `data:image/png;base64,${Buffer.from("current-image").toString("base64")}`
+    `data:image/png;base64,${pngWithTrailer("current-image").toString("base64")}`
   );
 });

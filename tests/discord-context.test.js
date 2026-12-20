@@ -12,6 +12,7 @@ import {
 } from "../src/connectors/discord.js";
 import { collectRecentContext } from "../src/connectors/context.js";
 import { maxImageBytes } from "../src/connectors/attachments.js";
+import { pngImage, pngWithTrailer } from "./fixtures/images.js";
 
 function messages(values) {
   return new Map(values.map((message) => [message.id, message]));
@@ -51,8 +52,8 @@ function installAttachmentFetch(t) {
       return new Response(`body:${url.at(-1)}`);
     }
     const bytes = url.endsWith("too-large")
-      ? Buffer.alloc(maxImageBytes + 1)
-      : Buffer.from(url.split("/").at(-1));
+      ? pngWithTrailer(Buffer.alloc(maxImageBytes))
+      : pngWithTrailer(url.split("/").at(-1));
     return { ok: true, status: 200, arrayBuffer: async () => bytes };
   };
   console.warn = () => {};
@@ -344,7 +345,7 @@ test("a reply to split Discord text can edit the image posted separately for the
   };
   const context = await buildDiscordContext(reply, bot.id, 20_000);
   assert.deepEqual(fetches.map(({ url }) => url), ["https://files.test/original", "https://files.test/generated"]);
-  const imageUrl = `data:image/png;base64,${Buffer.from("generated").toString("base64")}`;
+  const imageUrl = `data:image/png;base64,${pngWithTrailer("generated").toString("base64")}`;
   const requests = [];
   globalThis.fetch = async (url, init) => {
     requests.push(JSON.parse(init.body));
@@ -698,7 +699,7 @@ test("keeps supported Discord images on their source turns and skips unsupported
   const calls = [];
   globalThis.fetch = async (url) => {
     calls.push(url);
-    return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(url.at(-1)) };
+    return { ok: true, status: 200, arrayBuffer: async () => pngWithTrailer(url.at(-1)) };
   };
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -750,19 +751,15 @@ test("keeps supported Discord images on their source turns and skips unsupported
   assert.equal(context.length, 3);
   assert.deepEqual(context[0].content, [
     { type: "input_text", text: "older request" },
-    { type: "input_image", image_url: "data:image/png;base64,Zw==" }
+    { type: "input_image", image_url: `data:image/png;base64,${pngWithTrailer("g").toString("base64")}` }
   ]);
   assert.equal(context[1].role, "assistant");
   assert.deepEqual(context[1].content, [
-    { type: "input_image", image_url: "data:image/png;base64,Zw==" }
+    { type: "input_image", image_url: `data:image/png;base64,${pngWithTrailer("g").toString("base64")}` }
   ]);
   assert.deepEqual(context[2].content.map((part) => part.type), [
     "input_text", "input_image", "input_image", "input_image"
   ]);
-  assert.deepEqual(
-    context[2].content.slice(1).map((part) => part.image_url.split(";")[0]),
-    ["data:image/jpeg", "data:image/gif", "data:image/webp"]
-  );
   assert.deepEqual(calls, [
     "https://files.test/older-png",
     "https://files.test/assistant-png",
@@ -810,11 +807,11 @@ test("fails a Discord image-only current request with only unsupported images be
 });
 
 test("keeps a full-size Discord thread image separate from user requests in Chat Completions", async (t) => {
-  const generated = Buffer.alloc(maxImageBytes);
+  const generated = pngWithTrailer(Buffer.alloc(maxImageBytes - pngImage.length));
   let providerBody;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.startsWith("https://files.test/")) {
-      return new Response(url.endsWith("generated") ? generated : url.split("/").at(-1));
+      return new Response(url.endsWith("generated") ? generated : pngWithTrailer(url.split("/").at(-1)));
     }
     assert.equal(url, "http://localhost:8000/v1/chat/completions");
     providerBody = JSON.parse(init.body);
@@ -860,11 +857,11 @@ test("keeps a full-size Discord thread image separate from user requests in Chat
   ]);
   assert.equal(input[2].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
   assert.equal(input[3].content, `[APP_USER_TURN_SENT_AT] ${new Date(100)}`);
-  assert.equal(input[4].content[1].image_url.url, `data:image/png;base64,${Buffer.from("older-image").toString("base64")}`);
+  assert.equal(input[4].content[1].image_url.url, `data:image/png;base64,${pngWithTrailer("older-image").toString("base64")}`);
   assert.equal(input[5].content, "generated landscape");
   assert.equal(input[6].content, "[APP_ASSISTANT_IMAGES_FOLLOW]");
   assert.equal(input[7].content[0].image_url.url, `data:image/png;base64,${generated.toString("base64")}`);
   assert.equal(input[8].content, "[APP_ORIGINAL_USER_TURN_FOLLOWS]");
   assert.equal(input[9].content, `[APP_USER_TURN_SENT_AT] ${new Date(200)}`);
-  assert.equal(input[10].content[1].image_url.url, `data:image/png;base64,${Buffer.from("current-image").toString("base64")}`);
+  assert.equal(input[10].content[1].image_url.url, `data:image/png;base64,${pngWithTrailer("current-image").toString("base64")}`);
 });

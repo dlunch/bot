@@ -7,7 +7,7 @@ import {
   Partials
 } from "discord.js";
 import { createAiResponse } from "../ai.js";
-import { isTextLike, fetchTextAttachmentBlock, imageDataUrl, maxImageBytes } from "./attachments.js";
+import { isTextLike, fetchTextAttachmentBlock, imageDataUrl } from "./attachments.js";
 import {
   attachImagesToTurns,
   collectRecentContext,
@@ -415,7 +415,7 @@ function listDiscordImages(message) {
       ? attachment.contentType.split(";", 1)[0].trim().toLowerCase()
       : "";
     if (supportedDiscordImageMediaTypes.has(mediaType)) {
-      images.push({ source: attachment, mediaType });
+      images.push({ source: attachment });
     }
   }
   return images;
@@ -433,14 +433,7 @@ async function fetchDiscordImageAsDataUrl(candidate) {
       console.warn(`[discord][image_fetch] http ${response.status} id=${attachment.id}`);
       return null;
     }
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength > maxImageBytes) {
-      console.warn(
-        `[discord][image_fetch] skipping large attachment id=${attachment.id} bytes=${bytes.byteLength}`
-      );
-      return null;
-    }
-    return imageDataUrl(bytes, candidate.mediaType);
+    return await imageDataUrl(await response.arrayBuffer());
   } catch (error) {
     console.warn(`[discord][image_fetch] failed id=${attachment?.id}`, error);
     return null;

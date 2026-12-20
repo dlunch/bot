@@ -12,6 +12,7 @@
   "dependencies": {
     "@slack/bolt": "^4.7.1",
     "discord.js": "^14.26.3",
-    "dotenv": "^16.4.5"
+    "dotenv": "^16.4.5",
+    "sharp": "^0.35.6"
   }
 }

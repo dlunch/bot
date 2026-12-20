@@ -1,23 +1,28 @@
+import sharp from "sharp";
+
 export const maxTextFileChars = 50000;
 // Each image adds up to 10 MB of base64 to the request.
 export const maxImageBytes = 7_500_000;
 
+// Providers reject a request with an image past their pixel limit (8000 px, or 3000 px once the
+// request carries over 20 images), and no model reads more than this on the long edge.
+const maxImageEdge = 2576;
+
 // Platforms derive the declared type from the filename, and providers reject a request whose
-// declared type contradicts the image bytes.
-export function imageDataUrl(bytes, declaredMediaType) {
-  const buffer = Buffer.from(bytes);
-  const header = buffer.toString("latin1", 0, 12);
-  let mediaType = declaredMediaType;
-  if (header.startsWith("\x89PNG")) {
-    mediaType = "image/png";
-  } else if (header.startsWith("\xff\xd8\xff")) {
-    mediaType = "image/jpeg";
-  } else if (header.startsWith("GIF8")) {
-    mediaType = "image/gif";
-  } else if (header.startsWith("RIFF") && header.endsWith("WEBP")) {
-    mediaType = "image/webp";
+// declared type contradicts the image bytes, so the type comes from the bytes.
+export async function imageDataUrl(bytes) {
+  let buffer = Buffer.from(bytes);
+  const { format, width, height } = await sharp(buffer).metadata();
+  if (Math.max(width, height) > maxImageEdge) {
+    buffer = await sharp(buffer)
+      .autoOrient()
+      .resize(maxImageEdge, maxImageEdge, { fit: "inside" })
+      .toBuffer();
   }
-  return `data:${mediaType};base64,${buffer.toString("base64")}`;
+  if (buffer.byteLength > maxImageBytes) {
+    throw new Error(`image is ${buffer.byteLength} bytes, over the ${maxImageBytes} byte limit`);
+  }
+  return `data:image/${format};base64,${buffer.toString("base64")}`;
 }
 
 const textMimeAllowlist = new Set([
